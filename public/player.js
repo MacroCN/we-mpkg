@@ -201,7 +201,8 @@
   function setPlayIcon() {
     const playing = !video.paused && !video.ended;
     $('pc-play').textContent = playing ? '❚❚' : '▶';
-    $('pm-play').textContent = playing ? '❚❚' : '▶';
+    // 小窗按钮是 SVG：播放/暂停两个图标常驻，靠 is-playing 切显隐，尺寸永远一致
+    $('pm-play').classList.toggle('is-playing', playing);
     $('pc-play').setAttribute('aria-label', playing ? '暂停' : '播放');
     $('pm-play').setAttribute('aria-label', playing ? '暂停' : '播放');
   }
@@ -591,9 +592,12 @@
   $('pc-pip').addEventListener('click', () => { enterMini(); });
   $('pm-expand').addEventListener('click', () => {
     if (isOverlayMini) {
-      // 回大屏时把当前进度带回去，主弹层从同一位置接着播
+      // 回大屏时把「壁纸 id + 当前进度」一起交回原生：原生据此把 App 拉到前台、按 id 重开播放页，
+      // 不再依赖主页此刻是否还停在同一个详情页（之前只传进度，主页状态一变就只会关掉小窗、什么都不出现）
       if (miniBridge && miniBridge.restoreOverlayMini) {
-        miniBridge.restoreOverlayMini(String(Math.max(0, Math.floor(video.currentTime || 0))));
+        try {
+          miniBridge.restoreOverlayMini(String(itemId), String(Math.max(0, Math.floor(video.currentTime || 0))));
+        } catch { /* ignore */ }
       }
       return;
     }
@@ -732,8 +736,19 @@
     $('pm-bar').classList.remove('hidden');
     // 整个小窗都能拖：在视频区（touch 层）滑动 -> 原生 Mini.moveBy 移动悬浮窗。
     // 底部三个按钮在 touch 层之上（z 更高），点击不会被拖拽吃掉，也不会误触发移动。
+    // 抖动/t 卡顿的两个来源都已处理：
+    //   ① touchmove 一次事件就调一次原生，改窗口位置的 IPC + 重排会排队积压 —— 这里用 rAF 合并成一帧一次；
+    //   ② 原生按每次的整数像素 round，小位移（<0.5px）会被丢掉，手指慢移时一顿一顿 —— 原生侧保留小数余量累加。
     if (miniBridge && typeof miniBridge.moveBy === 'function') {
       let dragging = false, lastX = 0, lastY = 0;
+      let pendX = 0, pendY = 0, rafId = 0;
+      const flush = () => {
+        rafId = 0;
+        if (!pendX && !pendY) return;
+        const dx = pendX, dy = pendY;
+        pendX = 0; pendY = 0;
+        try { miniBridge.moveBy(dx, dy); } catch (err) { /* ignore */ }
+      };
       const dragLayer = touch;
       if (dragLayer) {
         dragLayer.addEventListener('touchstart', (e) => {
@@ -744,17 +759,21 @@
         }, { passive: true });
         dragLayer.addEventListener('touchmove', (e) => {
           if (!dragging || e.touches.length !== 1) return;
+          // 吃掉浏览器的默认滚动/回弹，否则窗口移动时页面本身也在动，看起来更抖
+          if (e.cancelable) e.preventDefault();
           // 传「相对视口的位移比例」，原生按窗口物理宽高换算，避开 viewport 缩放的 px 换算误差
-          const dx = (e.touches[0].clientX - lastX) / (window.innerWidth || 1);
-          const dy = (e.touches[0].clientY - lastY) / (window.innerHeight || 1);
+          pendX += (e.touches[0].clientX - lastX) / (window.innerWidth || 1);
+          pendY += (e.touches[0].clientY - lastY) / (window.innerHeight || 1);
           lastX = e.touches[0].clientX;
           lastY = e.touches[0].clientY;
-          if (Math.abs(dx) < 0.0005 && Math.abs(dy) < 0.0005) return;
-          try { miniBridge.moveBy(dx, dy); } catch (err) { /* ignore */ }
-        }, { passive: true });
+          if (!rafId) rafId = requestAnimationFrame(flush);
+        }, { passive: false });
         const endDrag = () => {
           if (!dragging) return;
           dragging = false;
+          // 收尾把这一帧还没发出去的位移补上，松手不会「差一截」
+          if (rafId) cancelAnimationFrame(rafId);
+          flush();
           try { if (typeof miniBridge.commitDrag === 'function') miniBridge.commitDrag(); } catch (err) { /* ignore */ }
         };
         dragLayer.addEventListener('touchend', endDrag);

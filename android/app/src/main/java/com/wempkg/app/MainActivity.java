@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
     private android.widget.FrameLayout miniRoot;
     private android.view.WindowManager overlayWm;
     private android.view.WindowManager.LayoutParams miniLp;
+    /** 小窗拖拽的小数余量累加器：不足 1px 的位移先存着，攒够再动窗口，避免慢拖一顿一顿 */
+    private float miniAccX, miniAccY;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -1215,10 +1217,10 @@ public class MainActivity extends Activity {
         // 拖拽走网页侧（整个小窗都能拖，按钮区除外）：网页传相对视口的位移比例，这里按窗口物理宽高换算移动
         wv.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface
-            public void restoreOverlayMini(String pos) {
+            public void restoreOverlayMini(String id, String pos) {
                 double t = 0;
                 try { t = Double.parseDouble(pos == null ? "" : pos.trim()); } catch (Exception ignore) { }
-                restoreOverlayMiniInternal(t);
+                restoreOverlayMiniInternal(id, t);
             }
             @android.webkit.JavascriptInterface
             public void closeOverlayMini() { closeOverlayMiniInternal(); }
@@ -1230,15 +1232,26 @@ public class MainActivity extends Activity {
                         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
                         int maxX = Math.max(0, dm.widthPixels - miniLp.width);
                         int maxY = Math.max(0, dm.heightPixels - miniLp.height);
-                        // 网页传「相对视口的位移比例」，这里按窗口物理宽高换算，天然避开 viewport 缩放带来的 px 换算误差
-                        miniLp.x = clamp(miniLp.x + Math.round((float) dxRatio * miniLp.width), 0, maxX);
-                        miniLp.y = clamp(miniLp.y + Math.round((float) dyRatio * miniLp.height), 0, maxY);
+                        // 网页传「相对视口的位移比例」，这里按窗口物理宽高换算，天然避开 viewport 缩放带来的 px 换算误差。
+                        // 关键：余量要留下来累加 —— 手指慢移时每帧位移常不足 1px，若每次 round 后就丢掉零头，
+                        // 窗口会一顿一顿地「攒几帧再跳一下」，这就是拖拽发抖的根因。
+                        miniAccX += (float) dxRatio * miniLp.width;
+                        miniAccY += (float) dyRatio * miniLp.height;
+                        int ix = Math.round(miniAccX);
+                        int iy = Math.round(miniAccY);
+                        if (ix == 0 && iy == 0) return;
+                        miniAccX -= ix;
+                        miniAccY -= iy;
+                        miniLp.x = clamp(miniLp.x + ix, 0, maxX);
+                        miniLp.y = clamp(miniLp.y + iy, 0, maxY);
                         try { overlayWm.updateViewLayout(miniRoot, miniLp); } catch (Exception ignore) { }
                     }
                 });
             }
             @android.webkit.JavascriptInterface
             public void commitDrag() {
+                miniAccX = 0f;
+                miniAccY = 0f;
                 try {
                     getPreferences(MODE_PRIVATE).edit()
                             .putInt("miniX", miniLp != null ? miniLp.x : 0)
@@ -1314,16 +1327,49 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 小窗里的「恢复」：关悬浮窗，让主页重新打开播放弹层，并把小窗里的播放位置带回去 */
-    private void restoreOverlayMiniInternal(final double pos) {
+    /** 小窗里的「恢复」：关悬浮窗 → 把 App 拉回前台 → 按 id 重开播放弹层并把播放位置带回去 */
+    private void restoreOverlayMiniInternal(final String id, final double pos) {
         closeOverlayMiniInternal();
-        if (web != null) {
-            double t = (pos > 0 && !Double.isNaN(pos) && !Double.isInfinite(pos)) ? Math.floor(pos) : 0;
-            web.evaluateJavascript(
-                "window.WE_PLAYER && window.WE_PLAYER.restoreFromOverlay && window.WE_PLAYER.restoreFromOverlay("
-                        + (long) t + ")",
-                null);
+        final double t = (pos > 0 && !Double.isNaN(pos) && !Double.isInfinite(pos)) ? Math.floor(pos) : 0;
+        final String itemId = id == null ? "" : id.trim();
+
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                // 用户可能已经退到桌面/别的应用（小窗就是为了跨应用看），先把本应用拉回前台，
+                // 否则下面 evaluateJavascript 即使执行了，用户也看不到播放页 —— 之前的表现就是「点一下小窗直接消失」。
+                try {
+                    Intent i = new Intent(MainActivity.this, MainActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    startActivity(i);
+                } catch (Exception ignore) { }
+
+                final WebView w = web;
+                if (w == null) return;
+                String js = "window.WE_PLAYER && window.WE_PLAYER.restoreFromOverlay && "
+                        + "window.WE_PLAYER.restoreFromOverlay(" + (long) t + ", " + jsString(itemId) + ")";
+                // 拉前台 + 视图恢复要一点时间，稍等再注入，避免 JS 在 WebView 还被 pause 的时候白跑
+                w.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        try { w.evaluateJavascript(js, null); } catch (Exception ignore) { }
+                    }
+                }, 260);
+            }
+        });
+    }
+
+    /** 打包一个安全的 JS 字符串字面量（只放数字 id，但仍按字符串转义，避免拼进奇怪的字符） */
+    private static String jsString(String s) {
+        if (s == null) return "null";
+        StringBuilder sb = new StringBuilder("'");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\'' || c == '\\') sb.append('\\');
+            if (c == '\n' || c == '\r') continue;
+            sb.append(c);
         }
+        return sb.append('\'').toString();
     }
 
     @Override

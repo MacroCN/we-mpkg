@@ -1115,7 +1115,15 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
 .player-page.is-overlay-mini .player-stage.is-portrait { width: 100%; height: 100%; aspect-ratio: auto; max-height: none; border-radius: 0; box-shadow: none; }
 .player-page.is-overlay-mini .player-buffer { display: none; }
 .player-page.is-overlay-mini .pm-bar { left: 3px; right: 3px; bottom: 3px; gap: 3px; }
-.player-page.is-overlay-mini .pm-bar .pc-btn { min-width: 36px; min-height: 36px; padding: 0 6px; font-size: 15px; border-radius: 9px; }
+.player-page.is-overlay-mini .pm-bar .pc-btn { min-width: 32px; min-height: 32px; padding: 0; font-size: 15px; border-radius: 9px; }
+/* 小窗三个图标统一用 16×16 的 SVG，视觉尺寸一致（文字字形 ▶/⤢/✕ 大小天然不齐） */
+.pm-ico { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.pm-bar .pc-btn .pm-ico { display: block; margin: 0 auto; }
+.pm-ico .pm-ico-play, .pm-ico .pm-ico-pause rect { fill: currentColor; stroke: none; }
+.pm-ico .pm-ico-pause { display: none; }
+.pm-ico .pm-ico-play { display: block; }
+.pc-btn.is-playing .pm-ico-play { display: none; }
+.pc-btn.is-playing .pm-ico-pause { display: block; }
 .player-overlay {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 14px; padding: 24px;
