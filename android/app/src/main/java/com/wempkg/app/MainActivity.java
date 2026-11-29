@@ -955,7 +955,17 @@ public class MainActivity extends Activity {
         final String video = origin + "/api/play/video?id=" + Uri.encode(id);
         final String audio = origin + "/api/play/audio?id=" + Uri.encode(id);
         final long start = t;
-        runOnUiThread(() -> openNativePlayerCore(video, String.valueOf(start), audio));
+        runOnUiThread(() -> {
+            try {
+                Intent i = new Intent(MainActivity.this, PlayerActivity.class);
+                i.putExtra("url", video);
+                i.putExtra("t", start);
+                i.putExtra("audio", audio);
+                startActivity(i);
+            } catch (Exception e) {
+                status("✘ 打开原生播放器失败: " + e.getMessage());
+            }
+        });
         return true;
     }
 
