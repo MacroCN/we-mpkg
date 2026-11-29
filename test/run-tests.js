@@ -2705,16 +2705,29 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         '全局小窗要能拖动，位置记到偏好里');
       assert.ok(java.includes('String openOverlayMini(') && /return "needpermission"|out\[0\] = "needpermission"/.test(java),
         '开小窗要回状态，没授权时网页保留弹层');
-      assert.ok(java.includes('restoreOverlayMini(final double pos)') || java.includes('restoreOverlayMini(String pos)'),
+      // 2.5.16：恢复大屏要把「播放位置 + 壁纸 id」一起带回去，并把 App 拉到前台（否则只关窗、什么都不出现）
+      assert.ok(/restoreOverlayMini\(\s*String\s+id\s*,\s*String\s+pos\s*\)/.test(java),
         '恢复大屏要把小窗里的播放位置带回去');
+      assert.ok(java.includes('REORDER_TO_FRONT') && java.includes('restoreOverlayMiniInternal(final String id'),
+        '恢复大屏要先把 App 拉回前台、并按 id 重开，不能只 evaluateJavascript');
       assert.ok(js.includes('resumeAt') && js.includes('mini=1&t=') && js.includes('restoreOverlayMini(String('),
         '小窗进出都要继承播放进度');
-      assert.ok(appSrc.includes('restoreFromOverlay(at)') && appSrc.includes("'&t=' + pos"),
-        '主页重开弹层要接着小窗的进度播');
+      assert.ok(appSrc.includes('restoreFromOverlay(at, id)') && appSrc.includes("'&t=' + pos"),
+        '主页重开弹层要接着小窗的进度播，并认原生带过来的 id');
       assert.ok(js.includes('location.origin + \'/player.html?mini=1') , '小窗地址必须绝对路径，否则原生同源校验直接拒');
       assert.ok(js.includes('needpermission') && js.includes('hasOverlayPermission'), '没权限时不关弹层，等授权回来自动开');
       const srv = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
       assert.ok(/ext === '\.html' \? 'no-store/.test(srv), 'index.html 不能被 WebView 缓存住，否则新弹层永远不生效');
+
+      // 2.5.16：拖拽不抖（rAF 合帧 + 原生保留小数余量）、图标同尺寸 SVG
+      assert.ok(js.includes('requestAnimationFrame(flush)') && js.includes('{ passive: false }')
+        && js.includes('e.preventDefault()'), '小窗拖拽要按帧合并位移并阻止默认滚动，否则窗口移动一顿一顿');
+      assert.ok(java.includes('miniAccX') && java.includes('miniAccX -= ix'),
+        '原生拖拽要累加并保留不足 1px 的余量，不能每次 Math.round 丢掉零头');
+      const pmBar = (html.match(/<div id="pm-bar"[\s\S]*?<\/div>/) || [''])[0];
+      assert.ok((pmBar.match(/class="pm-ico"/g) || []).length === 3 && css.includes('.pm-ico {')
+        && !/[▶⤢✕]/.test(pmBar), '小窗三个控件图标要统一成同尺寸 SVG');
+      assert.ok(js.includes("classList.toggle('is-playing'"), '播放/暂停图标靠 class 切换显隐，尺寸始终一致');
 
       // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
       assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')

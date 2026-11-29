@@ -1234,9 +1234,18 @@ window.addEventListener('message', (ev) => {
   if (ev.data && ev.data.type === 'player:close') closePlayer();
 });
 
-// 原生全局小窗点「恢复」时回调：带上小窗里的播放位置，重开主弹层并从同一进度接着播
+// 原生全局小窗点「恢复」时回调：带上小窗里的播放位置（和壁纸 id），重开主弹层并从同一进度接着播
 window.WE_PLAYER = {
-  restoreFromOverlay(at) {
+  restoreFromOverlay(at, id) {
+    // 小窗跨应用存在期间，主页可能已经被关掉抽屉、甚至换了别的内容，
+    // 所以 id 由原生带过来时以它为准，不再只认 state.current
+    const want = id ? String(id) : '';
+    if (want) {
+      if (!state.current || String(state.current.id) !== want) {
+        const seed = (state.current && state.current.seed) || {};
+        state.current = { id: want, seed };
+      }
+    }
     if (state.current) openPlayer(state.current.id, at);
   },
 };

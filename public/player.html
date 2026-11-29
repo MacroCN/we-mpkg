@@ -34,7 +34,7 @@ if (new URLSearchParams(location.search).get('mini') === '1') {
   document.documentElement.setAttribute('data-theme-mode', mode);
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=2.5.15" />
+<link rel="stylesheet" href="/style.css?v=2.5.16" />
 </head>
 <body class="player-page">
 
@@ -70,10 +70,19 @@ if (new URLSearchParams(location.search).get('mini') === '1') {
 
     <!-- 小窗 / 画中画模式的一整套精简控件 -->
     <div id="pm-bar" class="pm-bar hidden">
-      <button id="pm-play" class="pc-btn" type="button" aria-label="播放或暂停">▶</button>
+      <button id="pm-play" class="pc-btn" type="button" aria-label="播放或暂停">
+        <svg class="pm-ico" viewBox="0 0 16 16" aria-hidden="true">
+          <path class="pm-ico-play" d="M3.8 2.2 13.2 8 3.8 13.8Z" />
+          <g class="pm-ico-pause"><rect x="4" y="2.6" width="3" height="10.8" rx="1" /><rect x="9" y="2.6" width="3" height="10.8" rx="1" /></g>
+        </svg>
+      </button>
       <span class="pm-gap"></span>
-      <button id="pm-expand" class="pc-btn" type="button" aria-label="恢复大屏">⤢</button>
-      <button id="pm-close" class="pc-btn" type="button" aria-label="退出小窗">✕</button>
+      <button id="pm-expand" class="pc-btn" type="button" aria-label="恢复大屏">
+        <svg class="pm-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4" /></svg>
+      </button>
+      <button id="pm-close" class="pc-btn" type="button" aria-label="退出小窗">
+        <svg class="pm-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" /></svg>
+      </button>
     </div>
 
     <!-- 手势反馈 -->
@@ -101,6 +110,6 @@ if (new URLSearchParams(location.search).get('mini') === '1') {
   <div class="player-buffer" aria-hidden="true"><i id="p-bar" class="player-buffer-fill"></i></div>
 </main>
 
-<script src="/player.js?v=2.5.15"></script>
+<script src="/player.js?v=2.5.16"></script>
 </body>
 </html>
