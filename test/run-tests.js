@@ -2735,8 +2735,8 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(appSrc.includes('pw.__androidBack()'), '返回键要先交给 iframe 内的播放器（全屏→退全屏，再退才关层）');
       assert.ok(java.includes('resetPlayerModes') && java.includes('SCREEN_ORIENTATION_UNSPECIFIED'),
         '关播放器/返回后要强制把方向交还系统，否则一直卡横屏');
-      assert.ok(java.includes('tryOpenPlayerInline') && java.includes('allowPlayerNavOnce'),
-        '原生要拦下主页面跳 /player.html，改成弹层播放');
+      assert.ok(java.includes('openNativeFromPlayerUrl') && !java.includes('tryOpenPlayerInline'),
+        '网页播放器已删除：旧 /player.html 导航要直接改成原生播放页，不能再进弹层');
       assert.ok(/window\.WE_PLAYER\s*=\s*\{[\s\S]{0,240}?open\(id, at\)/.test(appSrc),
         '原生拦截后要用 WE_PLAYER.open 在弹层里播');
       assert.ok(css.includes('wePlayerIn') && css.includes('.player-dialog.is-closing'),
@@ -2756,9 +2756,10 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         'Manifest 要给播放页声明画中画能力');
       assert.ok(java.includes('openNativePlayer') && appSrc.includes('openNativePlayer'),
         '原生播放页要有桥，网页能把绝对播放地址交过去');
-      assert.ok(appSrc.includes("PLAYER_ENGINE_KEY") && appSrc.includes('function playItem')
-        && appSrc.includes("localStorage.getItem(PLAYER_ENGINE_KEY) === 'web'"),
-        '播放器内核要能切换，默认原生、选了网页才走网页弹层');
+      assert.ok(appSrc.includes('function playItem') && !appSrc.includes('PLAYER_ENGINE_KEY')
+        && !fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8')
+          .includes('name="playerEngine"'),
+        '安卓只剩原生播放页一套内核：没有网页播放器选项，playItem 有桥就一律走原生');
 
       // 2.5.19：Media3 + 硬解 + FFmpeg 音频兜底（用户定下的技术路线）
       assert.ok(playerAct.includes('DefaultRenderersFactory') && playerAct.includes('EXTENSION_RENDERER_MODE_ON')

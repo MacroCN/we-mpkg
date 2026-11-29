@@ -31,10 +31,6 @@ const I18N = {
     quickQueued: '已加入下载中心：{t}（{q}）', quickBusy: '这个条目已有任务在跑',
     typeWeb: '网页', typeVideo: '视频', typeScene: '场景', typeApp: '应用', typeOther: '壁纸',
     playOnline: '在线播放',
-    playerEngineTitle: '播放器内核',
-    playerEngineWeb: '网页播放器',
-    playerEngineNative: '原生 ExoPlayer（推荐）',
-    playerEngineHint: '原生内核默认走硬解、失败自动回退软解，音轨平台解不了时用 ffmpeg 兜底；画中画、方向、后台都由系统管。网页播放器留作备用。',
     typeTip: '类型：{t}',
     openSetup: '启动页：本地 / 远程 / 导入凭据', setupHint: '想切换本地 / 远程服务，或粘贴电脑上的凭据导入，点这个按钮回启动页（页面状态不会丢）。',
     quality: '画质', qHigh: '高画质（原尺寸）', qBalanced: '均衡（1/2 尺寸）', qSmooth: '流畅（1/4 尺寸）',
@@ -117,10 +113,6 @@ const I18N = {
     quickQueued: 'Queued: {t} ({q})', quickBusy: 'This item already has a running task',
     typeWeb: 'Web', typeVideo: 'Video', typeScene: 'Scene', typeApp: 'App', typeOther: 'Wallpaper',
     playOnline: 'Play online',
-    playerEngineTitle: 'Player engine',
-    playerEngineWeb: 'Web player',
-    playerEngineNative: 'Native ExoPlayer (recommended)',
-    playerEngineHint: 'The native engine uses hardware decoding with an automatic software fallback, and falls back to ffmpeg for audio codecs the platform cannot decode. Picture-in-picture, orientation and background are handled by the system. The web player stays as a backup.',
     typeTip: 'Type: {t}',
     openSetup: 'Launcher: local / remote / import credential', setupHint: 'Use this to switch local / remote service or paste a desktop credential; page state is kept.',
     quality: 'Quality', qHigh: 'High (native size)', qBalanced: 'Balanced (1/2)', qSmooth: 'Smooth (1/4)',
@@ -1228,28 +1220,16 @@ function ensurePlayerOverlay() {
   return { overlay, frame };
 }
 
-// ---------- 播放器内核：原生 ExoPlayer / 网页弹层 ----------
-// 设置里可切；默认原生（用户的实测结论是原生更丝滑），原生不可用（旧 APK 没这个桥）时自动退回网页弹层。
-const PLAYER_ENGINE_KEY = 'playerEngine';
-const PLAYER_ENGINE_DEFAULT_KEY = 'playerEngineDefault';
-function playerEngine() {
-  try {
-    // 换默认内核那一次：老装机里可能还存着 2.5.18 时手选的 web，这里只迁移一次，
-    // 之后用户自己选「网页播放器」仍然算数（不反复抢）。
-    if (localStorage.getItem(PLAYER_ENGINE_DEFAULT_KEY) !== 'native') {
-      localStorage.setItem(PLAYER_ENGINE_DEFAULT_KEY, 'native');
-      localStorage.setItem(PLAYER_ENGINE_KEY, 'native');
-    }
-    return localStorage.getItem(PLAYER_ENGINE_KEY) === 'web' ? 'web' : 'native';
-  } catch { return 'native'; }
-}
+// ---------- 播放入口：安卓只有原生播放页 ----------
+// 旧的网页播放器（/player.html 整页 + 主页 iframe 弹层）在安卓上已经不再使用：
+// 有原生桥就一律交给 PlayerActivity（Media3）。桌面端没有原生桥，才退回页面内弹层。
 function nativePlayerReady() {
   return !!(window.Android && typeof window.Android.openNativePlayer === 'function');
 }
 /** 统一的播放入口：详情页「在线播放」和小窗恢复都走这里 */
 function playItem(id, at) {
   const pos = Math.max(0, Math.floor(Number(at) || 0));
-  if (playerEngine() === 'native' && nativePlayerReady()) {
+  if (nativePlayerReady()) {
     const url = location.origin + '/api/play/video?id=' + encodeURIComponent(id);
     // 音轨兜底：平台解不了音轨时，原生页静音继续播画面，等这份 ffmpeg 抽出来的 AAC 就绪再接上声音
     const audio = location.origin + '/api/play/audio?id=' + encodeURIComponent(id);
@@ -1258,14 +1238,9 @@ function playItem(id, at) {
       if (hasAudioBridge) window.Android.openNativePlayerWithAudio(url, String(pos), audio);
       else window.Android.openNativePlayer(url, String(pos));
       return;
-    } catch { /* 落到网页播放器 */ }
+    } catch { /* 落到下面的桌面端弹层 */ }
   }
   openPlayer(id, at);
-}
-function applyPlayerEngine(v) {
-  const mode = v === 'native' ? 'native' : 'web';
-  try { localStorage.setItem(PLAYER_ENGINE_KEY, mode); } catch { /* 隐私模式 */ }
-  document.querySelectorAll('input[name="playerEngine"]').forEach((el) => { el.checked = el.value === mode; });
 }
 
 function openPlayer(id, at) {
@@ -2095,11 +2070,6 @@ function wire() {
   if ($('themeBtn')) $('themeBtn').onclick = cycleTheme;
   document.querySelectorAll('input[name="themeMode"]').forEach((el) => {
     el.onchange = () => applyTheme(el.value);
-  });
-  // 播放器内核（网页 / 原生 ExoPlayer）：只存这台设备，切了立刻生效，下次播放按新设置走
-  document.querySelectorAll('input[name="playerEngine"]').forEach((el) => {
-    el.checked = el.value === playerEngine();
-    el.onchange = () => applyPlayerEngine(el.value);
   });
   if ($('checkUpdate')) $('checkUpdate').onclick = checkUpdate;
   if ($('updateBannerGo')) {
