@@ -48,6 +48,8 @@ public class MainActivity extends Activity {
 
     /** 下载中心浮层是否展开（返回键先收浮层，不跳页、不重载） */
     private boolean downloadsOpen = false;
+    /** 全屏播放入口把系统栏藏起来了没：旋转后要重新藏一次 */
+    private boolean immersive = false;
     /** 只有用户明确点「退出」才关掉本地 Node；返回/退到后台都保留 */
     private boolean quitRequested = false;
     /** 安全区（状态栏/导航栏）以 dp 下发给网页的 CSS 变量，避免重复注入 */
@@ -143,6 +145,19 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 currentPageUrl = url == null ? "" : url;
+                // 离开播放页（比如播放器里点了返回/首页链接）时把系统栏和方向还回去，
+                // 不然沉浸式和方向锁会一直挂着，其它页面也跟着全屏。
+                if (immersive && currentPageUrl.indexOf("/player") < 0) {
+                    immersive = false;
+                    try { setRequestedOrientation(
+                            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED); } catch (Throwable ignore) { /* ignore */ }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            applyImmersive(false);
+                            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        }
+                    });
+                }
             }
 
             @Override
@@ -374,6 +389,55 @@ public class MainActivity extends Activity {
             public void openSetup() {
                 if (!canUseBridge()) return;
                 showSetupPanel();
+            }
+
+            /**
+             * 全屏播放时进入 / 退出沉浸式（隐藏状态栏和导航栏）。
+             * WebView 不实现 HTML5 Fullscreen API，所以网页把「全屏」交给这里：
+             * 页面自己用 CSS 铺满，这里负责把系统栏藏掉，视觉上才像真全屏。
+             */
+            @android.webkit.JavascriptInterface
+            public void setImmersive(final boolean on) {
+                if (!canUseBridge()) return;
+                immersive = on;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { applyImmersive(on); }
+                });
+            }
+
+            /**
+             * 全屏时按视频本身的比例锁方向：
+             *   landscape / portrait → 允许用户在横屏或竖屏之间翻转（SENSOR_*，不写死一边）
+             *   default             → 交还系统
+             */
+            @android.webkit.JavascriptInterface
+            public void setOrientation(String mode) {
+                if (!canUseBridge()) return;
+                final int want;
+                if ("landscape".equals(mode)) {
+                    want = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+                } else if ("portrait".equals(mode)) {
+                    want = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+                } else {
+                    want = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { setRequestedOrientation(want); } catch (Throwable ignore) { /* 个别设备会抛 */ }
+                    }
+                });
+            }
+
+            /** 播放期间别让屏幕自动熄灭 */
+            @android.webkit.JavascriptInterface
+            public void keepScreenOn(final boolean on) {
+                if (!canUseBridge()) return;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
+                });
             }
         }, "Android");
 
@@ -920,9 +984,45 @@ public class MainActivity extends Activity {
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
     }
 
+    /**
+     * 真正去藏 / 还系统栏。
+     * BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE：用户从边缘上滑时临时露出导航栏，
+     * 不影响网页里的手势（那套手势只吃画面内的点按和滑动）。
+     */
+    private void applyImmersive(boolean on) {
+        android.view.Window win = getWindow();
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = win.getInsetsController();
+            if (c == null) return;
+            if (on) {
+                c.hide(android.view.WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(
+                        android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            } else {
+                c.show(android.view.WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(
+                        android.view.WindowInsetsController.BEHAVIOR_DEFAULT);
+            }
+            return;
+        }
+        int flags = android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+        win.getDecorView().setSystemUiVisibility(on ? flags : 0);
+    }
+
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // 旋转屏幕时系统会把状态栏/导航栏放回来，沉浸式要重新藏一次
+        if (immersive) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { applyImmersive(true); }
+            });
+        }
         // 系统切深浅色 / 改字号时 Activity 不重建（见 manifest 的 configChanges），
         // 这里主动通知网页重算一次主题，否则「跟随系统」要等下次冷启动才变
         final WebView w = web;
