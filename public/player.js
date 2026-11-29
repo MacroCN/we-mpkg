@@ -551,6 +551,7 @@
     hideLoading();
     updateMeter();
     syncTime();
+    stage.classList.toggle('is-portrait', isPortraitVideo());  // 竖屏视频给更高的舞台
     if (fullscreen) lockOrientation();   // 拿到真实宽高后再定横竖屏
   });
   video.addEventListener('play', () => { setPlayIcon(); scheduleAutoHide(); });
