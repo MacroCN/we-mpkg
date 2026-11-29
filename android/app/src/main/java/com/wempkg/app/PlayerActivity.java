@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -320,7 +321,7 @@ public class PlayerActivity extends Activity {
         b.setMinWidth(dp(60));
         b.setMinHeight(dp(36));
         // 圆角 + 半透明底：压在画面上也要看得清
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xCC1B1B1B);
         bg.setCornerRadius(dp(18));
         bg.setStroke(dp(1), 0x66FFFFFF);
