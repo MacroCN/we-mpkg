@@ -260,15 +260,10 @@ public class PlayerActivity extends Activity {
                 showHud("3× 倍速");
             }
 
-            @Override
-            public boolean onSingleTapConfirmed(MotionEvent e) {
-                // 单击显隐控件由我们自己实现（PlayerView 的自动显隐已关掉，
-                // 否则上下滑那一下松手也会被当成单击把控件弹出来）
-                if (view == null) return false;
-                if (controllerVisible) view.hideController();
-                else view.showController();
-                return true;
-            }
+            // 单击显隐不在这里做：PlayerView 自己的点击会 toggle 控件（performClick 走
+            // toggleControllerVisibility，且内部是 forced 显示，不受 controllerAutoShow 影响）。
+            // 上一版这里也 toggle 了一次，于是「PlayerView 显示 → 我们 300ms 后再收起」＝
+            // 控件闪一下就消失。上下滑的抬手已经在 dispatchTouchEvent 里吞掉了，不会触发它。
 
             @Override
             public boolean onScroll(MotionEvent down, MotionEvent cur, float dx, float dy) {
