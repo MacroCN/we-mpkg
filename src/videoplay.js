@@ -1,0 +1,466 @@
+'use strict';
+/**
+ * 视频壁纸「在线播放」：不打包、不进下载中心，直接抽 manifest 里的 mp4 边下边播。
+ *
+ * 为什么不是「先下完再播」：WE 的视频壁纸动辄几百 MB，等下载 + 打包完成再播体验很差。
+ * Steam 内容 CDN 是按 chunk（通常 1 MB）给数据的，chunk 自带 offset 与 sha，
+ * 所以可以只拉播放器真正要的那几块：
+ *   - moov 在文件头 → 从 0 顺序往下拉，播到哪下到哪；
+ *   - moov 在文件尾 → 播放器会先要尾部几 KB，只补那几个 chunk，再回跳；
+ *   - 用户拖动进度条 → 只补新位置对应的 chunk。
+ *
+ * 落盘在 .cache/play/<itemId>/：
+ *   video.mp4   稀疏文件，按 chunk 的 offset 直接写
+ *   meta.json   manifest 摘要 + 已完成的 chunk offset，进程重启后能续
+ *
+ * 连接复用：Steam 不允许同一个 refresh token 同时开两条 CM 会话（第二条取 manifest 会 403），
+ * 所以这里不自己 connect，一律借用下载中心进程里的共享 client（packjob.getSharedClient）。
+ */
+
+const fs = require('fs');
+const fsp = require('fs').promises;
+const path = require('path');
+const { config } = require('./config');
+
+const VIDEO_EXT = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v', '.avi', '.wmv']);
+const MIME = {
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime',
+  '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo', '.wmv': 'video/x-ms-wmv',
+};
+
+const CHUNK_CONCURRENCY = 4;   // 单个会话同时下载的分块上限，再多会被 Steam 端排队
+const CHUNK_RETRY = 4;         // 单块失败换节点的次数
+const IDLE_CLOSE_MS = 20 * 60 * 1000; // 会话闲置这么久就关文件句柄（磁盘状态留着）
+const SWEEP_MS = 5 * 60 * 1000;
+
+const sessions = new Map();
+
+function playDir(id) {
+  return path.join(config.CACHE_DIR, 'play', String(id));
+}
+
+function metaPath(dir) {
+  return path.join(dir, 'meta.json');
+}
+
+function isVideoName(name) {
+  return VIDEO_EXT.has(path.extname(String(name || '').toLowerCase()));
+}
+
+function isDirEntry(f) {
+  return (parseInt(f && f.flags, 10) || 0) & 64;
+}
+
+/** manifest 里挑一个视频文件；多个时取体积最大的（WE 偶尔会带预览短片） */
+function pickVideoFile(files) {
+  const vids = (files || []).filter((f) => f && !isDirEntry(f) && isVideoName(f.filename));
+  if (!vids.length) return null;
+  return vids.slice().sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))[0];
+}
+
+function readMeta(dir) {
+  try {
+    const j = JSON.parse(fs.readFileSync(metaPath(dir), 'utf8'));
+    if (j && Array.isArray(j.chunks) && j.chunks.length && Number(j.size) > 0) return j;
+  } catch { /* 没有或坏了 */ }
+  return null;
+}
+
+function writeMetaNow(s) {
+  const dir = playDir(s.id);
+  const data = {
+    itemId: s.id,
+    manifestId: s.manifestId,
+    fileRel: s.fileRel,
+    fileName: s.fileName,
+    size: s.size,
+    title: s.title || '',
+    preview: s.preview || '',
+    chunks: s.chunks,
+    done: Array.from(s.done),
+    updatedAt: Date.now(),
+  };
+  const tmp = metaPath(dir) + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data));
+    fs.renameSync(tmp, metaPath(dir));
+  } catch { /* 写不进去不影响播放 */ }
+}
+
+function saveSoon(s) {
+  if (s.saveTimer) return;
+  s.saveTimer = setTimeout(() => {
+    s.saveTimer = null;
+    writeMetaNow(s);
+  }, 500);
+}
+
+/** 按区间找分块下标（chunks 已按 offset 升序） */
+function chunkIndexAt(chunks, pos) {
+  let lo = 0;
+  let hi = chunks.length - 1;
+  let ans = chunks.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (chunks[mid].offset + chunks[mid].size > pos) { ans = mid; hi = mid - 1; } else lo = mid + 1;
+  }
+  return ans;
+}
+
+/** 单条 Range 头；不支持多段（浏览器会另发请求） */
+function parseRange(header, size) {
+  if (!header) return null;
+  const raw = String(header).trim();
+  const m = /^bytes=(\d*)-(\d*)$/.exec(raw);
+  if (!m) return 'bad';
+  const [, a, b] = m;
+  if (!a && !b) return 'bad';
+  let start;
+  let end;
+  if (!a) {
+    const n = parseInt(b, 10);
+    if (!n) return 'bad';
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = parseInt(a, 10);
+    end = b === '' ? size - 1 : parseInt(b, 10);
+    if (start > end || start >= size) return 'bad';
+    end = Math.min(end, size - 1);
+  }
+  return { start, end, partial: true };
+}
+
+function mimeOf(fileRel) {
+  return MIME[path.extname(String(fileRel || '').toLowerCase())] || 'video/mp4';
+}
+
+function needLoginError() {
+  const e = new Error('还没有登录 Steam：在线播放要先用你的账号取内容，请先在设置里登录（或导入 Steam 凭据）');
+  e.needLogin = true;
+  return e;
+}
+
+async function fetchManifest(client, manifestId, servers, s) {
+  const steamjs = require('./steamjs');
+  let lastErr = null;
+  for (const server of servers) {
+    try {
+      return await steamjs.getManifestFrom(client, manifestId, server);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw new Error(`取内容 manifest 失败（账号是否拥有 Wallpaper Engine 431960？）: ${lastErr ? lastErr.message : '无可用节点'}`);
+}
+
+/** 用 manifest 里的文件信息初始化会话 */
+async function setupFromFile(s, file, manifestId, servers, client) {
+  const dir = playDir(s.id);
+  fs.mkdirSync(dir, { recursive: true });
+  const rel = String(file.filename || '').replace(/\\/g, '/');
+  const chunks = (file.chunks || [])
+    .map((c) => ({ offset: parseInt(c.offset, 10) || 0, size: parseInt(c.size, 10) || 0, sha: String(c.sha || '') }))
+    .filter((c) => c.sha && c.size > 0)
+    .sort((a, b) => a.offset - b.offset);
+  if (!chunks.length) throw new Error('manifest 里这个视频没有可下载的分块');
+
+  // 换了 manifest（条目被作者更新）就把旧缓存清掉重来
+  if (s.fh) { try { await s.fh.close(); } catch { /* ignore */ } s.fh = null; }
+  if (s.filePath) { try { fs.rmSync(s.filePath, { force: true }); } catch { /* ignore */ } }
+
+  s.fileRel = rel;
+  s.fileName = 'video' + (path.extname(rel).toLowerCase() || '.mp4');
+  s.filePath = path.join(dir, s.fileName);
+  s.size = Number(file.size) || chunks.reduce((n, c) => n + c.size, 0);
+  s.chunks = chunks;
+  s.manifestId = String(manifestId);
+  s.done = new Set();
+  s.bytesDone = 0;
+  s.complete = false;
+  s.client = client;
+  s.servers = servers;
+  s.picker = new (require('./cdn').ServerPicker)(servers);
+
+  s.fh = await fsp.open(s.filePath, 'w+');
+  await s.fh.truncate(s.size);
+  writeMetaNow(s);
+}
+
+/** 读磁盘上的 meta 续上会话；文件对不上就返回 false 交给重新准备 */
+async function hydrateFromMeta(s, meta) {
+  const dir = playDir(s.id);
+  const filePath = path.join(dir, meta.fileName || 'video.mp4');
+  let st = null;
+  try { st = fs.statSync(filePath); } catch { /* ignore */ }
+  const valid = st && st.isFile() && st.size === Number(meta.size);
+  s.fileRel = meta.fileRel;
+  s.fileName = meta.fileName;
+  s.filePath = filePath;
+  s.size = Number(meta.size);
+  s.chunks = meta.chunks.map((c) => ({ offset: parseInt(c.offset, 10), size: parseInt(c.size, 10), sha: String(c.sha) }));
+  s.manifestId = meta.manifestId || '';
+  s.title = meta.title || s.title;
+  s.preview = meta.preview || s.preview;
+  s.done = new Set((meta.done || []).map(String));
+  s.bytesDone = s.chunks.filter((c) => s.done.has(String(c.offset))).reduce((n, c) => n + c.size, 0);
+  s.complete = s.done.size >= s.chunks.length;
+  if (!valid) { s.done = new Set(); s.bytesDone = 0; s.complete = false; }
+  if (s.done.size) {
+    try {
+      s.fh = await fsp.open(filePath, valid ? 'r+' : 'w+');
+      if (!valid) await s.fh.truncate(s.size);
+    } catch { s.fh = null; s.done = new Set(); s.bytesDone = 0; s.complete = false; }
+  }
+  return valid;
+}
+
+async function prepare(s) {
+  const dir = playDir(s.id);
+  fs.mkdirSync(dir, { recursive: true });
+  const meta = readMeta(dir);
+  if (meta) {
+    await hydrateFromMeta(s, meta);
+    if (s.complete) return; // 已经整份缓存好了，完全不需要联网
+  }
+
+  const steamjs = require('./steamjs');
+  const packjob = require('./packjob');
+  const cdn = require('./cdn');
+  const token = steamjs.readToken();
+  if (!token || !token.refreshToken) throw needLoginError();
+
+  const log = () => {};
+  const client = await packjob.getSharedClient(log);
+  const details = await steamjs.getPublishedFileDetails(client, [s.id]);
+  const d = details && details[0];
+  if (!d) throw new Error('条目不存在、不可见，或详情接口异常');
+  s.title = s.title || d.title || '';
+  s.preview = s.preview || d.preview_url || '';
+
+  const manifestId = String(d.hcontent_file || '');
+  if (!manifestId) throw new Error('条目没有内容 manifest（可能不是标准工坊物品）');
+
+  // meta 里的 manifest 没变就直接用本地分块表，省掉一次 manifest 请求；
+  // 但还没下完时要补上下载所需的内容节点（否则续下的分块没地方取）
+  if (s.chunks && s.chunks.length && s.manifestId === manifestId) {
+    if (!s.complete) {
+      const servers = await cdn.getOrderedServers(client, { onLog: log });
+      if (!servers.length) throw new Error('拿不到 Steam 内容服务器列表');
+      s.client = client;
+      s.servers = servers;
+      s.picker = new cdn.ServerPicker(servers);
+    }
+    return;
+  }
+
+  const servers = await cdn.getOrderedServers(client, { onLog: log });
+  if (!servers.length) throw new Error('拿不到 Steam 内容服务器列表');
+  const manifest = await fetchManifest(client, manifestId, servers, s);
+  const file = pickVideoFile(manifest && manifest.files);
+  if (!file) throw new Error('这个条目里没有视频文件，不是视频壁纸');
+  await setupFromFile(s, file, manifestId, servers, client);
+}
+
+/** 打开（或复用）某个条目的播放会话 */
+async function openSession(id) {
+  const key = String(id);
+  const cur = sessions.get(key);
+  if (cur && cur.state === 'ready') {
+    cur.lastTouch = Date.now();
+    return cur;
+  }
+  if (cur && cur.opening) return cur.opening;
+
+  const s = cur || {
+    id: key, state: 'opening', title: '', preview: '', size: 0,
+    chunks: [], done: new Set(), inflight: new Map(), bytesDone: 0,
+    complete: false, fh: null, active: 0, waiters: [], lastTouch: Date.now(),
+  };
+  s.state = 'opening';
+  s.lastTouch = Date.now();
+  sessions.set(key, s);
+  const opening = prepare(s)
+    .then(() => {
+      s.state = 'ready';
+      s.opening = null;
+      return s;
+    })
+    .catch((e) => {
+      s.state = 'error';
+      s.opening = null;
+      sessions.delete(key);
+      if (s.fh) { try { s.fh.close(); } catch { /* ignore */ } s.fh = null; }
+      throw e;
+    });
+  s.opening = opening;
+  return opening;
+}
+
+function getSession(id) {
+  return sessions.get(String(id)) || null;
+}
+
+/** 会话级并发闸门：多段 Range / 拖动进度条同时要块时别把 CDN 打爆 */
+async function withSlot(s, fn) {
+  if (s.active >= CHUNK_CONCURRENCY) {
+    await new Promise((r) => s.waiters.push(r));
+  }
+  s.active += 1;
+  try {
+    return await fn();
+  } finally {
+    s.active -= 1;
+    const next = s.waiters.shift();
+    if (next) next();
+  }
+}
+
+function downloadChunk(s, chunk) {
+  const steamjs = require('./steamjs');
+  return new Promise((resolve, reject) => {
+    let tries = 0;
+    const attempt = () => {
+      const server = s.picker && s.picker.next();
+      if (!server) return reject(new Error('没有可用的内容服务器'));
+      s.client.downloadChunk(steamjs.APP_ID, steamjs.DEPOT_ID, chunk.sha, server, (err, data) => {
+        if (err) {
+          if (s.picker) s.picker.fail(server);
+          tries += 1;
+          if (tries < CHUNK_RETRY) return attempt();
+          return reject(err);
+        }
+        resolve(data);
+      });
+    };
+    attempt();
+  });
+}
+
+async function ensureChunk(s, chunk) {
+  const key = String(chunk.offset);
+  if (s.done.has(key)) return;
+  const flying = s.inflight.get(key);
+  if (flying) return flying;
+  const job = withSlot(s, async () => {
+    if (s.done.has(key)) return;
+    const data = await downloadChunk(s, chunk);
+    if (!data || !data.length) throw new Error('内容分块为空');
+    if (!s.fh) s.fh = await fsp.open(s.filePath, 'r+');
+    await s.fh.write(data, 0, data.length, chunk.offset);
+    s.done.add(key);
+    s.bytesDone += chunk.size;
+    if (s.done.size >= s.chunks.length) s.complete = true;
+    saveSoon(s);
+  }).finally(() => s.inflight.delete(key));
+  s.inflight.set(key, job);
+  return job;
+}
+
+async function readAt(s, pos, len) {
+  // 用 r+ 打开：同一句柄后面还要按 chunk 写入，别开成只读
+  if (!s.fh) s.fh = await fsp.open(s.filePath, 'r+');
+  const buf = Buffer.allocUnsafe(len);
+  const r = await s.fh.read(buf, 0, len, pos);
+  return buf.subarray(0, r.bytesRead);
+}
+
+/** 把 [start,end] 按分块边下边写出去 */
+async function streamRange(s, res, start, end, isClosed) {
+  let pos = start;
+  let idx = chunkIndexAt(s.chunks, start);
+  while (pos <= end && !isClosed()) {
+    const c = s.chunks[idx];
+    if (!c) break;
+    if (!s.done.has(String(c.offset))) await ensureChunk(s, c);
+    const from = Math.max(pos, c.offset);
+    const to = Math.min(end, c.offset + c.size - 1);
+    if (to >= from) {
+      const buf = await readAt(s, from, to - from + 1);
+      if (isClosed()) return;
+      res.write(buf);
+      pos = to + 1;
+    }
+    idx += 1;
+  }
+}
+
+/** 响应一个媒体请求（支持 Range / HEAD，边下边播的核心入口） */
+async function serveMedia(id, req, res) {
+  const s = await openSession(id);
+  s.lastTouch = Date.now();
+  const total = s.size;
+  const range = parseRange(req.headers.range, total);
+  if (range === 'bad') {
+    res.writeHead(416, { 'Content-Range': `bytes */${total}`, 'Accept-Ranges': 'bytes' });
+    return res.end();
+  }
+  const start = range ? range.start : 0;
+  const end = range ? range.end : total - 1;
+  const headers = {
+    'Content-Type': mimeOf(s.fileRel),
+    'Content-Length': String(end - start + 1),
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=600',
+  };
+  if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
+  res.writeHead(range ? 206 : 200, headers);
+  if (req.method === 'HEAD') return res.end();
+
+  let closed = false;
+  req.on('close', () => { closed = true; });
+  res.on('close', () => { closed = true; });
+
+  try {
+    if (s.complete) {
+      fs.createReadStream(s.filePath, { start, end }).on('error', () => {
+        try { res.destroy(); } catch { /* ignore */ }
+      }).pipe(res);
+      return;
+    }
+    await streamRange(s, res, start, end, () => closed);
+    if (!closed) res.end();
+  } catch (e) {
+    // 分块失败时只能断开：浏览器会按原 Range 重试，换个节点接着来
+    if (!closed) {
+      try { res.destroy(); } catch { /* ignore */ }
+    }
+  }
+}
+
+/** 给页面用的状态摘要 */
+function metaOf(s) {
+  return {
+    ok: true,
+    id: s.id,
+    title: s.title || '',
+    preview: s.preview || '',
+    size: s.size,
+    bytes: Math.min(s.bytesDone, s.size),
+    complete: !!s.complete,
+    file: s.fileRel || '',
+  };
+}
+
+async function closeSession(s) {
+  if (s.fh) { try { await s.fh.close(); } catch { /* ignore */ } s.fh = null; }
+  if (s.saveTimer) { clearTimeout(s.saveTimer); s.saveTimer = null; writeMetaNow(s); }
+}
+
+async function sweep() {
+  const now = Date.now();
+  for (const [key, s] of sessions) {
+    if (s.state === 'opening') continue;
+    if (now - (s.lastTouch || 0) < IDLE_CLOSE_MS) continue;
+    sessions.delete(key);
+    await closeSession(s);
+  }
+}
+
+const sweeper = setInterval(sweep, SWEEP_MS);
+if (sweeper.unref) sweeper.unref();
+
+module.exports = {
+  openSession, getSession, serveMedia, metaOf, closeSession,
+  pickVideoFile, parseRange, playDir,
+};

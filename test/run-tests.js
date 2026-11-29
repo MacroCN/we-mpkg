@@ -2601,6 +2601,44 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
 });
 
 
+  console.log('\n[25] 视频壁纸在线播放：边下边播');
+  {
+    const vp = require('../src/videoplay');
+    test('pickVideoFile 只认视频扩展名，多文件取体积最大的', () => {
+      const files = [
+        { filename: 'preview.jpg', size: 100, flags: 0 },
+        { filename: 'project.json', size: 10, flags: 0 },
+        { filename: 'video/a.mp4', size: 5000, flags: 0 },
+        { filename: 'video/b.mkv', size: 9000, flags: 0 },
+        { filename: 'video/empty.mp4', size: 1, flags: 64 },
+      ];
+      assert.strictEqual(vp.pickVideoFile(files).filename, 'video/b.mkv');
+      assert.strictEqual(vp.pickVideoFile([{ filename: 'project.json', size: 1 }]), null, '没有视频时要返回 null');
+    });
+    test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
+      assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });
+      assert.deepStrictEqual(vp.parseRange('bytes=500-', 1000), { start: 500, end: 999, partial: true });
+      assert.deepStrictEqual(vp.parseRange('bytes=-200', 1000), { start: 800, end: 999, partial: true });
+      assert.deepStrictEqual(vp.parseRange('bytes=0-9999', 1000), { start: 0, end: 999, partial: true }, '末尾越界要截断');
+      assert.strictEqual(vp.parseRange(null, 1000), null, '无 Range 时返回 null 走整段');
+      assert.strictEqual(vp.parseRange('bytes=1001-', 1000), 'bad');
+      assert.strictEqual(vp.parseRange('bytes=abc', 1000), 'bad');
+    });
+    test('播放接口落在下载中心进程（共享一条 Steam 连接），页面与详情入口齐全', () => {
+      const root = path.join(__dirname, '..');
+      const srv = fs.readFileSync(path.join(root, 'src', 'server.js'), 'utf8');
+      assert.ok(srv.includes('/api/play/meta'), '主服务要有 meta 转发');
+      assert.ok(srv.includes('/api/play/video'), '主服务要有取流转发');
+      const hubSrc = fs.readFileSync(path.join(root, 'src', 'dlhub.js'), 'utf8');
+      assert.ok(hubSrc.includes('/api/hub/play/meta') && hubSrc.includes('/api/hub/play/video'), '真正的取流必须在下载中心进程');
+      const page = fs.readFileSync(path.join(root, 'public', 'player.html'), 'utf8');
+      assert.ok(page.includes('id="p-video"'), '播放页要有 video');
+      assert.ok(fs.existsSync(path.join(root, 'public', 'player.js')), '播放页要有脚本');
+      const appSrc = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+      assert.ok(appSrc.includes("typeOf(seed).key !== 'typeVideo'"), '只有视频类壁纸才露在线播放入口');
+    });
+  }
+
   console.log(`\n结果: ${passed} 通过 / ${failed} 失败${skipped ? ` / ${skipped} 跳过` : ''}`);
   if (failed) {
     for (const f of failures) console.error(`\n失败: ${f.name}\n${f.error.stack}`);
