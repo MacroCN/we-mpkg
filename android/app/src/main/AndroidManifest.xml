@@ -4,6 +4,11 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 播放页上下滑调亮度是直接改系统亮度（不是窗口遮罩），需要「修改系统设置」；
+         属于特殊权限，运行时用 ACTION_MANAGE_WRITE_SETTINGS 跳系统页面申请。 -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <!-- 播放器小窗是全局悬浮窗（其它应用之上也能看），需要悬浮窗权限；运行时跳系统设置申请 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 后台下载/打包保活：前台服务 + 通知（Android 13+ 通知需运行时授权，拒绝也能跑，只是看不到通知） -->
