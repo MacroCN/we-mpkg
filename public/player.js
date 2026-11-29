@@ -82,7 +82,9 @@
     const got = Math.min(Number(meta.bytes) || 0, total);
     const pct = total ? Math.round((got / total) * 100) : 0;
     $('p-bar').style.width = pct + '%';
-    $('p-sub').textContent = `${fmt(total)}${meta.complete ? ' · ' + (ZH ? '已缓存' : 'cached') : ''}`;
+    $('p-sub').textContent = `${fmt(total)}${meta.complete
+      ? ' · ' + (ZH ? '已缓存' : 'cached')
+      : (meta.caching ? ' · ' + (ZH ? '后台缓存中' : 'caching') : '')}`;
     if (meta.complete) setStatus(T.cached(fmt(total)));
     else setStatus(T.downloading(fmt(got), fmt(total), pct));
   }
