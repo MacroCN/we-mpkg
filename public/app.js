@@ -1203,7 +1203,7 @@ function openPlayer(id, at) {
     return;
   }
   overlay.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;width:100%;height:100%;'
-    + 'z-index:9999;background:rgba(10,14,20,0.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);'
+    + 'z-index:9999;background:transparent;'
     + 'display:block;margin:0;padding:0;border:0;';
   frame.style.cssText = 'display:block;width:100%;height:100%;border:0;background:transparent;margin:0;';
   document.documentElement.style.overflow = 'hidden';

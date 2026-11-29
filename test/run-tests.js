@@ -2695,7 +2695,7 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(!html.includes('player-bar') && html.includes('player-buffer'), '播放器页不再有顶栏/信息区，只留底部细进度条');
 
       // 2.5.10：悬浮窗可拖动 + 播放进度继承 + 小窗失败/t 不吞掉弹层
-      assert.ok(java.includes('updateViewLayout') && java.includes('miniX') && java.includes('OnTouchListener'),
+      assert.ok(java.includes('updateViewLayout') && java.includes('miniX'),
         '全局小窗要能拖动，位置记到偏好里');
       assert.ok(java.includes('String openOverlayMini(') && /return "needpermission"|out\[0\] = "needpermission"/.test(java),
         '开小窗要回状态，没授权时网页保留弹层');
@@ -2715,20 +2715,26 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         && appSrc.includes('frame.style.cssText'),
         '弹层与 iframe 必须内联锁全屏，别退化成 300×150 小窗');
       const pk = fs.readFileSync(path.join(__dirname, '..', 'src', 'packjob.js'), 'utf8');
-      assert.ok(pk.includes('connected === false') && pk.indexOf('connected === false') < pk.indexOf('sharedClient) return sharedClient'),
-        '共享 Steam 连接半死时要先自检丢弃');
+      assert.ok(!pk.includes('connected === false') && pk.includes('if (sharedClient) return sharedClient'),
+        '共享连接不做 connected 自检：慢连接要直接复用，别把还在工作的连接误判成半死丢掉');
       const vpSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
-      assert.ok(vpSrc.includes('DETAIL_TIMEOUT_MS') && vpSrc.includes('resetSharedClient()'),
-        '取详情超时要丢掉旧连接重连一次');
+      assert.ok(!vpSrc.includes('DETAIL_TIMEOUT_MS') && !vpSrc.includes('resetSharedClient()'),
+        '取详情不设短超时、不重连：手机+VPN 下取详情慢是常态，短超时会误杀连接导致一直「正在连接 Steam」');
       assert.ok(vpSrc.includes('OPEN_TIMEOUT_MS') && vpSrc.includes('function withTimeout'),
-        '开播放会话要有总超时，不能一直「正在连接 Steam」');
+        '开播放会话要有总超时（放宽到 60s），真卡死才报错，不能无限转圈');
       assert.ok(js.includes('META_TIMEOUT_MS') && js.includes('T.slow'), '前端也要有超时与慢速提示');
 
-      // 2.5.12：弹层背景模糊（不是全黑）；小窗禁用手势只留三按钮
-      assert.ok(css.includes('backdrop-filter: blur') && css.includes('--player-blur-scrim'),
-        '弹层要用模糊 + 半透明遮罩，别把主页压成全黑');
-      assert.ok(appSrc.includes('backdrop-filter:blur') && !/background:#000/.test(appSrc.match(/overlay\.style\.cssText[\s\S]{0,200}/) || ''),
-        '弹层内联样式也要模糊，且不再纯黑');
+      // 2.5.13：取消弹层背景（透明遮罩，播放器卡片直接浮在主页上）；小窗整体拖拽去拖拽条
+      const dlgStart = css.indexOf('.player-dialog {');
+      const dlgRule = dlgStart >= 0 ? css.slice(dlgStart, css.indexOf('}', dlgStart)) : '';
+      assert.ok(dlgRule.includes('background: transparent') && !dlgRule.includes('backdrop-filter'),
+        '弹层不再用模糊/半透明遮罩，背景全透明，播放器直接浮在主页上');
+      assert.ok(appSrc.includes('background:transparent') && !appSrc.includes('backdrop-filter:blur'),
+        '弹层内联样式也要透明，不再有遮罩');
+      assert.ok(java.includes('moveBy(double dxRatio, double dyRatio)') && !java.includes('bar.setOnTouchListener'),
+        '小窗整体拖拽走网页侧 Mini.moveBy，不再用顶部原生拖拽条');
+      assert.ok(js.includes('miniBridge.moveBy(dx, dy)') && js.includes("qs.get('mini') === '1' || !!window.Mini"),
+        '小窗拖拽由网页 touchmove 驱动，且用 Mini 桥兜底判断小窗身份，控件不会因 mini 参数丢失而不显示');
       const gestureGuard = /if \(!isOverlayMini\) \{\s*touch\.addEventListener\('touchstart'/.test(js);
       assert.ok(gestureGuard && js.includes('end if (!isOverlayMini) 手势'),
         '小窗模式要禁用手势（双击/长按/左右滑/单击切控件），避免和拖拽抢触控');
