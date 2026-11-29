@@ -66,6 +66,8 @@ public class MainActivity extends Activity {
     private android.view.WindowManager.LayoutParams miniLp;
     /** 小窗拖拽的小数余量累加器：不足 1px 的位移先存着，攒够再动窗口，避免慢拖一顿一顿 */
     private float miniAccX, miniAccY;
+    /** 页面不支持弹层播放时，放行一次真正的 /player.html 导航（防止拦截 + 放行无限循环） */
+    private boolean allowPlayerNavOnce;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -432,6 +434,18 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         try { setRequestedOrientation(want); } catch (Throwable ignore) { /* 个别设备会抛 */ }
                     }
+                });
+            }
+
+            /**
+             * 播放器弹层彻底关闭时调：强制把方向交还系统、退出沉浸式。
+             * 全屏播放时 Activity 被锁成横屏/竖屏 + 隐藏系统栏，而关弹层时播放器的 iframe 会直接被拆掉，
+             * 里面「退全屏」那段 JS 根本没机会跑 —— 不在这里兜底，退出后就一直卡在横屏。
+             */
+            @android.webkit.JavascriptInterface
+            public void resetPlayerModes() {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { resetPlayerModesInternal(); }
                 });
             }
 
@@ -863,7 +877,15 @@ public class MainActivity extends Activity {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
         if ("about".equals(scheme)) return false;
         if (!"http".equals(scheme) && !"https".equals(scheme)) return true;
-        if (isSameOrigin(uri, trustedOrigin)) return false;
+        if (isSameOrigin(uri, trustedOrigin)) {
+            // 主页里被导航到 /player.html?id=…：不整页跳走，改成在当前页的弹层里播。
+            // 页面侧 openPlayer 已经 preventDefault 了，这里接的是兜底：老页面 / 旧缓存里没有弹层时也会走导航。
+            if (!allowPlayerNavOnce && "/player.html".equals(uri.getPath())) {
+                return tryOpenPlayerInline(uri);
+            }
+            allowPlayerNavOnce = false;
+            return false;
+        }
         try {
             Intent it = new Intent(Intent.ACTION_VIEW, uri);
             it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -871,6 +893,31 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             status("✘ 打不开外部链接: " + e.getMessage());
         }
+        return true;
+    }
+
+    /**
+     * 让页面用弹层打开这个播放地址。页面支持（有 WE_PLAYER.open）就拦下导航；
+     * 不支持时放行一次真正的导航，行为跟以前一样，不至于点了没反应。
+     */
+    private boolean tryOpenPlayerInline(final Uri uri) {
+        final String url = uri.toString();
+        String id = uri.getQueryParameter("id");
+        if (id == null || id.isEmpty()) return false;
+        double t = 0;
+        try { t = Double.parseDouble(String.valueOf(uri.getQueryParameter("t"))); } catch (Exception ignore) { }
+        final String js = "(function(){try{if(!window.WE_PLAYER||!window.WE_PLAYER.open)return false;"
+                + "window.WE_PLAYER.open(" + jsString(id) + "," + (long) Math.max(0, t) + ");return true;"
+                + "}catch(e){return false;}})()";
+        final WebView w = web;
+        if (w == null) return false;
+        w.evaluateJavascript(js, new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String v) {
+                if ("true".equals(v)) return;
+                allowPlayerNavOnce = true;
+                try { w.loadUrl(url); } catch (Exception ignore) { }
+            }
+        });
         return true;
     }
 
@@ -1019,6 +1066,9 @@ public class MainActivity extends Activity {
                 "(function(){try{return !!(window.__androidBack && window.__androidBack());}catch(e){return false;}})()",
                 new android.webkit.ValueCallback<String>() {
                     @Override public void onReceiveValue(String consumed) {
+                        // 页面消费掉了这次返回（关播放器 / 关抽屉 / 关设置）：顺手把方向、沉浸式复位，
+                        // 免得全屏播放器被直接拆掉后界面永远卡在横屏
+                        resetPlayerModesInternal();
                         if ("true".equals(consumed)) return;   // 网页自己关掉了抽屉/弹窗
                         if (web.canGoBack()) web.goBack();
                         else showSetupPanel();               // 回启动页（可导入凭据 / 切本地远程）
@@ -1327,14 +1377,36 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 小窗里的「恢复」：关悬浮窗 → 把 App 拉回前台 → 按 id 重开播放弹层并把播放位置带回去 */
+    /** 关播放器 / 返回键消费掉之后：方向交还系统、退出沉浸式、别再常亮（兜底，防止卡横屏） */
+    private void resetPlayerModesInternal() {
+        try {
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        } catch (Throwable ignore) { /* 个别设备会抛 */ }
+        immersive = false;
+        try { applyImmersive(false); } catch (Throwable ignore) { /* ignore */ }
+        try { getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignore) { /* ignore */ }
+    }
+
+    /** 小窗里的「恢复」：小窗淡出 → 把 App 拉回前台 → 按 id 重开播放弹层并把播放位置带回去 */
     private void restoreOverlayMiniInternal(final String id, final double pos) {
-        closeOverlayMiniInternal();
         final double t = (pos > 0 && !Double.isNaN(pos) && !Double.isInfinite(pos)) ? Math.floor(pos) : 0;
         final String itemId = id == null ? "" : id.trim();
 
         runOnUiThread(new Runnable() {
             @Override public void run() {
+                // 小窗先轻微放大淡出，再移除；网页侧弹层同时淡入，两边接得上，不会「小窗一下没了、大屏一下全黑」
+                final android.view.View gone = miniRoot != null ? (android.view.View) miniRoot : miniWeb;
+                if (gone != null) {
+                    try {
+                        gone.animate().alpha(0f).scaleX(1.12f).scaleY(1.12f).setDuration(170)
+                                .withEndAction(new Runnable() {
+                                    @Override public void run() { closeOverlayMiniInternal(); }
+                                }).start();
+                    } catch (Throwable ignore) { closeOverlayMiniInternal(); }
+                } else {
+                    closeOverlayMiniInternal();
+                }
+
                 // 用户可能已经退到桌面/别的应用（小窗就是为了跨应用看），先把本应用拉回前台，
                 // 否则下面 evaluateJavascript 即使执行了，用户也看不到播放页 —— 之前的表现就是「点一下小窗直接消失」。
                 try {
@@ -1349,12 +1421,12 @@ public class MainActivity extends Activity {
                 if (w == null) return;
                 String js = "window.WE_PLAYER && window.WE_PLAYER.restoreFromOverlay && "
                         + "window.WE_PLAYER.restoreFromOverlay(" + (long) t + ", " + jsString(itemId) + ")";
-                // 拉前台 + 视图恢复要一点时间，稍等再注入，避免 JS 在 WebView 还被 pause 的时候白跑
+                // 拉前台 + 视图恢复 + 小窗淡出都要一点时间，稍等再注入，避免 JS 在 WebView 还被 pause 的时候白跑
                 w.postDelayed(new Runnable() {
                     @Override public void run() {
                         try { w.evaluateJavascript(js, null); } catch (Exception ignore) { }
                     }
-                }, 260);
+                }, 220);
             }
         });
     }

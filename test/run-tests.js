@@ -2729,6 +2729,19 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         && !/[▶⤢✕]/.test(pmBar), '小窗三个控件图标要统一成同尺寸 SVG');
       assert.ok(js.includes("classList.toggle('is-playing'"), '播放/暂停图标靠 class 切换显隐，尺寸始终一致');
 
+      // 2.5.17：在线播放必须留在当前页弹层；全屏返回不卡横屏；开关有过渡
+      assert.ok(appSrc.includes('function ensurePlayerOverlay') && !appSrc.includes('location.href = url'),
+        '缺弹层要当场建，绝不能再退化成一整页跳转 /player.html');
+      assert.ok(appSrc.includes('pw.__androidBack()'), '返回键要先交给 iframe 内的播放器（全屏→退全屏，再退才关层）');
+      assert.ok(java.includes('resetPlayerModes') && java.includes('SCREEN_ORIENTATION_UNSPECIFIED'),
+        '关播放器/返回后要强制把方向交还系统，否则一直卡横屏');
+      assert.ok(java.includes('tryOpenPlayerInline') && java.includes('allowPlayerNavOnce'),
+        '原生要拦下主页面跳 /player.html，改成弹层播放');
+      assert.ok(/window\.WE_PLAYER\s*=\s*\{[\s\S]{0,240}?open\(id, at\)/.test(appSrc),
+        '原生拦截后要用 WE_PLAYER.open 在弹层里播');
+      assert.ok(css.includes('wePlayerIn') && css.includes('.player-dialog.is-closing'),
+        '弹层开关要有淡入淡出过渡，不要硬切');
+
       // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
       assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')
         && appSrc.includes('frame.style.cssText'),

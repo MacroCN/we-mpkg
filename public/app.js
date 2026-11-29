@@ -1193,15 +1193,38 @@ function closeDetail() {
 // ---------- 在线播放弹层 ----------
 // 播放器是主页里的一个 iframe 悬浮层，不整页跳转，返回时只关层、主页和详情抽屉状态都不丢
 // 尺寸/层级直接写内联样式：即使 WebView 缓存了旧 style.css，也绝不会退化成 300×150 的小窗口
+
+/**
+ * 保证弹层元素存在。旧版 index.html（或远端主机上还没更新的页面）里可能没有 #playerOverlay，
+ * 这时以前会 location.href 跳到独立的 /player.html —— 用户看到的就是「整页跳转」。
+ * 现在缺什么就当场建一个，播放永远留在当前页面里。
+ */
+function ensurePlayerOverlay() {
+  let overlay = $('playerOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'playerOverlay';
+    overlay.className = 'player-dialog hidden';
+    document.body.appendChild(overlay);
+  }
+  let frame = $('playerFrame');
+  if (!frame) {
+    frame = document.createElement('iframe');
+    frame.id = 'playerFrame';
+    frame.className = 'player-frame';
+    frame.title = '在线播放';
+    frame.setAttribute('allow', 'autoplay; fullscreen');
+    frame.setAttribute('allowfullscreen', '');
+    overlay.appendChild(frame);
+  }
+  return { overlay, frame };
+}
+
 function openPlayer(id, at) {
-  const overlay = $('playerOverlay');
-  const frame = $('playerFrame');
+  const { overlay, frame } = ensurePlayerOverlay();
   const pos = Math.max(0, Math.floor(Number(at) || 0));
   const url = '/player.html?id=' + encodeURIComponent(id) + (pos > 0 ? '&t=' + pos : '');
-  if (!overlay || !frame) {
-    location.href = url;
-    return;
-  }
+  overlay.classList.remove('is-closing');
   overlay.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;width:100%;height:100%;'
     + 'z-index:9999;background:transparent;'
     + 'display:block;margin:0;padding:0;border:0;';
@@ -1210,23 +1233,41 @@ function openPlayer(id, at) {
   document.body.style.overflow = 'hidden';
   frame.src = url;
   overlay.classList.remove('hidden');
+  // 补一帧再挂动画类，保证从透明/微缩过渡到满屏，而不是「啪」一下全屏黑
+  overlay.classList.remove('is-opening');
+  void overlay.offsetWidth;
+  overlay.classList.add('is-opening');
 }
 
 function closePlayer() {
   const overlay = $('playerOverlay');
   const frame = $('playerFrame');
-  if (!overlay) return;
-  overlay.classList.add('hidden');
-  overlay.style.cssText = '';
-  if (frame) {
-    frame.style.cssText = '';
-    frame.src = 'about:blank';   // 释放播放器，停止边下边播
-  }
-  // 抽屉开着就继续保持锁滚动，别把详情页的滚动状态放开
-  const drawer = $('drawer');
-  if (!drawer || drawer.classList.contains('hidden')) {
-    document.documentElement.style.overflow = '';
-    document.body.style.overflow = '';
+  // 不管从哪条路关弹层，都把原生侧的方向/沉浸式复位：
+  // 之前全屏后直接销毁 iframe，没人调 setOrientation('default')，界面就永远卡在横屏
+  try { if (window.Android && window.Android.resetPlayerModes) window.Android.resetPlayerModes(); } catch (e) { /* ignore */ }
+  if (!overlay || overlay.classList.contains('hidden')) return;
+  const finish = () => {
+    overlay.classList.add('hidden');
+    overlay.classList.remove('is-opening', 'is-closing');
+    overlay.style.cssText = '';
+    if (frame) {
+      frame.style.cssText = '';
+      frame.src = 'about:blank';   // 释放播放器，停止边下边播
+    }
+    // 抽屉开着就继续保持锁滚动，别把详情页的滚动状态放开
+    const drawer = $('drawer');
+    if (!drawer || drawer.classList.contains('hidden')) {
+      document.documentElement.style.overflow = '';
+      document.body.style.overflow = '';
+    }
+  };
+  // 先播一小段淡出，再真正移除，关层不再「瞬间消失」
+  if (overlay.classList.contains('is-opening') || overlay.classList.contains('is-closing')) {
+    overlay.classList.remove('is-opening');
+    overlay.classList.add('is-closing');
+    setTimeout(finish, 180);
+  } else {
+    finish();
   }
 }
 
@@ -1236,6 +1277,8 @@ window.addEventListener('message', (ev) => {
 
 // 原生全局小窗点「恢复」时回调：带上小窗里的播放位置（和壁纸 id），重开主弹层并从同一进度接着播
 window.WE_PLAYER = {
+  // 原生侧拦到 /player.html 导航时就用这个入口，保证播放留在当前页的弹层里
+  open(id, at) { openPlayer(id, at); },
   restoreFromOverlay(at, id) {
     // 小窗跨应用存在期间，主页可能已经被关掉抽屉、甚至换了别的内容，
     // 所以 id 由原生带过来时以它为准，不再只认 state.current
@@ -1254,6 +1297,13 @@ window.WE_PLAYER = {
 window.__androidBack = function () {
   const playerOverlay = $('playerOverlay');
   if (playerOverlay && !playerOverlay.classList.contains('hidden')) {
+    // 播放器自己的返回逻辑在 iframe 里：全屏时先退全屏（顺手解锁方向/沉浸式），
+    // 再按一次才关弹层。以前这里直接 closePlayer()，iframe 被拆掉但没人退全屏 —— 结果卡在横屏。
+    const frame = $('playerFrame');
+    try {
+      const pw = frame && frame.contentWindow;
+      if (pw && typeof pw.__androidBack === 'function') { pw.__androidBack(); return true; }
+    } catch (e) { /* 跨域/已卸载，走下面的兜底 */ }
     closePlayer();
     return true;
   }
