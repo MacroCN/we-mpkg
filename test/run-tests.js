@@ -2639,6 +2639,17 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(/function playDir\(id\)[\s\S]{0,120}config\.OUTPUT_DIR, 'play'/.test(src), 'playDir 要跟着 OUTPUT_DIR 走');
       assert.ok(src.includes('adoptLegacy'), '2.5.x 留在 .cache/play 的缓存要能挪过去，别让下过的分块白丢');
     });
+    test('弱网调度：前台高优并行 + 预读 + 后台全量缓存', () => {
+      const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
+      assert.ok(/FG_LANES/.test(src) && /activeFg/.test(src), '前台块要有限道并行，不能退化成串行');
+      assert.ok(src.includes('READAHEAD_CHUNKS') && src.includes('SEEK_AHEAD_CHUNKS'), '必须有预读/拖动预取窗口');
+      assert.ok(src.includes('enqueueFullCache'), '要能把整个文件排进后台队列');
+      const sweepFn = src.slice(src.indexOf('async function sweep'), src.indexOf('const sweeper'));
+      assert.ok(sweepFn.includes('enqueueFullCache'), 'sweep 要给没下完的会话续排，别闲置回收');
+      assert.ok(src.includes('CHUNK_TIMEOUT_MS'), '单块要有超时，卡住的节点得换');
+      const vp = require('../src/videoplay');
+      assert.ok(vp.metaOf.toString().includes('caching'), 'meta 要能告诉页面后台还在不在缓存');
+    });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });
       assert.deepStrictEqual(vp.parseRange('bytes=500-', 1000), { start: 500, end: 999, partial: true });

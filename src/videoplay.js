@@ -9,7 +9,14 @@
  *   - moov 在文件尾 → 播放器会先要尾部几 KB，只补那几个 chunk，再回跳；
  *   - 用户拖动进度条 → 只补新位置对应的 chunk。
  *
- * 落盘在 .cache/play/<itemId>/：
+ * 缓存策略（弱网优先，2.5.3 起）：
+ *   1. 播放要的块走前台（FG_LANES 路并行），并且往后预读 READAHEAD_CHUNKS 块，
+ *      拖动后一次预取 SEEK_AHEAD_CHUNKS 块 —— 把「一块一个 RTT」的串行等待摊平。
+ *   2. 会话一就绪就把整个文件剩下的块排进后台队列（BG_LANES 路），
+ *      播一遍的同时就攒成完整文件；没播完的部分也会在后台继续补齐。
+ *   3. 没下完的会话不会被闲置回收，网络恢复后 sweep 会把漏掉的块重新排上。
+ *
+ * 落盘在 <输出目录>/play/<itemId>/：
  *   video.mp4   稀疏文件，按 chunk 的 offset 直接写
  *   meta.json   manifest 摘要 + 已完成的 chunk offset，进程重启后能续
  *
@@ -28,9 +35,14 @@ const MIME = {
   '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo', '.wmv': 'video/x-ms-wmv',
 };
 
-const CHUNK_CONCURRENCY = 4;   // 单个会话同时下载的分块上限，再多会被 Steam 端排队
-const CHUNK_RETRY = 4;         // 单块失败换节点的次数
-const IDLE_CLOSE_MS = 20 * 60 * 1000; // 会话闲置这么久就关文件句柄（磁盘状态留着）
+const CHUNK_CONCURRENCY = 8;   // 同时下载的分块上限。单块要等一个完整 RTT，弱网下串行等于 RTT×块数
+const FG_LANES = 6;            // 「播放现在就要」的块最多同时开几路，剩下的才给后台缓存
+const BG_LANES = 3;            // 后台全量缓存自己的上限，前台一有请求立刻让位
+const CHUNK_RETRY = 6;         // 单块失败换节点的次数（弱网丢包多，多给两次）
+const CHUNK_TIMEOUT_MS = 20 * 1000; // 单块超过这么久没回就当节点卡住，换一个重试
+const READAHEAD_CHUNKS = 10;   // 播到某块时往后预取多少块（≈10MB，够一次解码窗口）
+const SEEK_AHEAD_CHUNKS = 32;  // 拖动进度条后一次预取多少块，大文件少回跳
+const IDLE_CLOSE_MS = 20 * 60 * 1000; // 会话闲置这么久就关文件句柄（磁盘状态留着；没下完的不算闲置）
 const SWEEP_MS = 5 * 60 * 1000;
 
 const sessions = new Map();
@@ -344,9 +356,15 @@ async function openSession(id) {
 
   const s = cur || {
     id: key, state: 'opening', title: '', preview: '', size: 0,
-    chunks: [], done: new Set(), inflight: new Map(), bytesDone: 0,
-    complete: false, fh: null, active: 0, waiters: [], lastTouch: Date.now(),
+    chunks: [], done: new Set(), inflight: new Map(), pend: new Map(), bytesDone: 0,
+    activeFg: 0, activeBg: 0, pumping: false,
+    complete: false, fh: null, lastTouch: Date.now(),
   };
+  // 老会话（同进程复用）也补齐调度字段
+  if (!s.pend) s.pend = new Map();
+  if (!s.inflight) s.inflight = new Map();
+  if (!s.activeFg) s.activeFg = 0;
+  if (!s.activeBg) s.activeBg = 0;
   s.state = 'opening';
   s.lastTouch = Date.now();
   sessions.set(key, s);
@@ -354,6 +372,8 @@ async function openSession(id) {
     .then(() => {
       s.state = 'ready';
       s.opening = null;
+      // 一就绪就开始后台全量缓存：不占前台带宽，但播完这遍文件就齐了
+      enqueueFullCache(s);
       return s;
     })
     .catch((e) => {
@@ -371,29 +391,167 @@ function getSession(id) {
   return sessions.get(String(id)) || null;
 }
 
-/** 会话级并发闸门：多段 Range / 拖动进度条同时要块时别把 CDN 打爆 */
-async function withSlot(s, fn) {
-  if (s.active >= CHUNK_CONCURRENCY) {
-    await new Promise((r) => s.waiters.push(r));
+/**
+ * 分块调度器：前台 / 后台两条道，共用一个并发闸。
+ *
+ * 为什么不是「await 一块、再 await 下一块」：
+ *   一块 1MB，弱网下拿到一块要等一整个 RTT（几十到几百毫秒），串行下载的总耗时是 RTT×块数。
+ *   几百 MB 的高分辨率视频就是上千次 RTT —— 这才是「大视频一卡一卡」的真正原因。
+ *   所以：播放要的块高优并行、后面几块提前排上（READAHEAD + SEEK_AHEAD），
+ *   空闲带宽拿去把整个文件缓存下来（prio 0）。看完一次就是完整本地文件，第二次本地直读。
+ */
+function makeJob(chunk, prio) {
+  return { chunk, prio, waiters: [] };
+}
+
+function waitJob(job) {
+  return new Promise((resolve, reject) => job.waiters.push({ resolve, reject }));
+}
+
+function settleJob(job, err) {
+  const ws = job.waiters || [];
+  job.waiters = [];
+  for (const w of ws) { if (err) w.reject(err); else w.resolve(); }
+}
+
+/** 同优先级里取 offset 最小的：顺序读盘最省，也让「播一遍」变成「连续缓存」 */
+function takeJob(s, prio) {
+  let best = null;
+  for (const job of s.pend.values()) {
+    if (job.prio !== prio) continue;
+    if (!best || job.chunk.offset < best.chunk.offset) best = job;
   }
-  s.active += 1;
+  if (best) s.pend.delete(String(best.chunk.offset));
+  return best;
+}
+
+function pump(s) {
+  if (!s.pend || s.pumping) return;
+  s.pumping = true;
   try {
-    return await fn();
+    while (s.pend.size) {
+      if (s.activeFg + s.activeBg >= CHUNK_CONCURRENCY) break;
+      let job = s.activeFg < FG_LANES ? takeJob(s, 1) : null;
+      if (!job && s.activeBg < BG_LANES) job = takeJob(s, 0);
+      if (!job) break;
+      runJob(s, job);
+    }
   } finally {
-    s.active -= 1;
-    const next = s.waiters.shift();
-    if (next) next();
+    s.pumping = false;
   }
+}
+
+function runJob(s, job) {
+  const fg = job.prio === 1;
+  if (fg) s.activeFg += 1; else s.activeBg += 1;
+  const key = String(job.chunk.offset);
+  const chunk = job.chunk;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (fg) s.activeFg -= 1; else s.activeBg -= 1;
+    pump(s);
+  };
+
+  if (s.done.has(key)) { settleJob(job, null); release(); return; }
+
+  s.inflight.set(key, job);
+  downloadChunk(s, chunk)
+    .then(async (data) => {
+      if (!data || !data.length) throw new Error('内容分块为空');
+      if (!s.fh) s.fh = await fsp.open(s.filePath, 'r+');
+      await s.fh.write(data, 0, data.length, chunk.offset);
+      s.done.add(key);
+      s.bytesDone += chunk.size;
+      if (s.done.size >= s.chunks.length) {
+        s.complete = true;
+        // 队列里剩下的（理论上已全被 done 覆盖）也要放行，别让等着的请求永远挂住
+        for (const j of s.pend.values()) settleJob(j, null);
+        s.pend.clear();
+      }
+      saveSoon(s);
+      settleJob(job, null);
+    })
+    .catch((e) => { settleJob(job, e); })
+    .finally(() => {
+      s.inflight.delete(key);
+      release();
+    });
+}
+
+/** 要一块数据：已在飞就等它，已在队列就提优先级，都没有就排上 */
+function requestChunk(s, chunk, prio) {
+  const key = String(chunk.offset);
+  if (s.done.has(key)) return Promise.resolve();
+  const flying = s.inflight && s.inflight.get(key);
+  if (flying) return waitJob(flying);
+  const queued = s.pend.get(key);
+  if (queued) {
+    if (prio > queued.prio) { queued.prio = prio; pump(s); }
+    return waitJob(queued);
+  }
+  const job = makeJob(chunk, prio);
+  s.pend.set(key, job);
+  pump(s);
+  return waitJob(job);
+}
+
+function ensureChunk(s, chunk, prio) {
+  return requestChunk(s, chunk, prio == null ? 1 : prio);
+}
+
+/** 只排队不等待：把 [from, from+n) 的分块提前排上，下标自动截断 */
+function prefetch(s, from, n, prio) {
+  if (!s.pend || s.complete) return;
+  const upto = Math.min(s.chunks.length, from + n);
+  for (let i = Math.max(0, from); i < upto; i++) {
+    const c = s.chunks[i];
+    if (!c) continue;
+    const key = String(c.offset);
+    if (s.done.has(key) || (s.inflight && s.inflight.has(key))) continue;
+    const q = s.pend.get(key);
+    if (q) { if (prio > q.prio) q.prio = prio; continue; }
+    s.pend.set(key, makeJob(c, prio));
+  }
+  pump(s);
+}
+
+/** 把整个文件剩下的块全排进后台队列：播一遍就攒成完整缓存，下次不用联网 */
+function enqueueFullCache(s) {
+  if (!s.pend || !s.chunks.length || s.complete || !s.client || !s.servers) return;
+  for (const c of s.chunks) {
+    const key = String(c.offset);
+    if (s.done.has(key) || s.pend.has(key) || (s.inflight && s.inflight.has(key))) continue;
+    s.pend.set(key, makeJob(c, 0));
+  }
+  pump(s);
 }
 
 function downloadChunk(s, chunk) {
   const steamjs = require('./steamjs');
   return new Promise((resolve, reject) => {
     let tries = 0;
+    let timer = null;
+    const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
     const attempt = () => {
       const server = s.picker && s.picker.next();
-      if (!server) return reject(new Error('没有可用的内容服务器'));
+      if (!server) { clear(); return reject(new Error('没有可用的内容服务器')); }
+      let settled = false;
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        clear();
+        // 弱网下长时间没回音 = 这个节点走不通，换一个接着来
+        if (s.picker) s.picker.fail(server);
+        tries += 1;
+        if (tries < CHUNK_RETRY) return attempt();
+        reject(new Error('内容分块下载超时（当前网络太慢）'));
+      }, CHUNK_TIMEOUT_MS);
       s.client.downloadChunk(steamjs.APP_ID, steamjs.DEPOT_ID, chunk.sha, server, (err, data) => {
+        if (settled) return;
+        settled = true;
+        clear();
         if (err) {
           if (s.picker) s.picker.fail(server);
           tries += 1;
@@ -407,26 +565,6 @@ function downloadChunk(s, chunk) {
   });
 }
 
-async function ensureChunk(s, chunk) {
-  const key = String(chunk.offset);
-  if (s.done.has(key)) return;
-  const flying = s.inflight.get(key);
-  if (flying) return flying;
-  const job = withSlot(s, async () => {
-    if (s.done.has(key)) return;
-    const data = await downloadChunk(s, chunk);
-    if (!data || !data.length) throw new Error('内容分块为空');
-    if (!s.fh) s.fh = await fsp.open(s.filePath, 'r+');
-    await s.fh.write(data, 0, data.length, chunk.offset);
-    s.done.add(key);
-    s.bytesDone += chunk.size;
-    if (s.done.size >= s.chunks.length) s.complete = true;
-    saveSoon(s);
-  }).finally(() => s.inflight.delete(key));
-  s.inflight.set(key, job);
-  return job;
-}
-
 async function readAt(s, pos, len) {
   // 用 r+ 打开：同一句柄后面还要按 chunk 写入，别开成只读
   if (!s.fh) s.fh = await fsp.open(s.filePath, 'r+');
@@ -435,20 +573,32 @@ async function readAt(s, pos, len) {
   return buf.subarray(0, r.bytesRead);
 }
 
+/** 等响应流把缓冲吐出去（write 返回 false 时用，避免内存被没发走的分块撑爆） */
+function drain(res) {
+  return new Promise((resolve) => {
+    const done = () => { res.off('drain', done); res.off('close', done); resolve(); };
+    res.once('drain', done);
+    res.once('close', done);
+  });
+}
+
 /** 把 [start,end] 按分块边下边写出去 */
 async function streamRange(s, res, start, end, isClosed) {
   let pos = start;
   let idx = chunkIndexAt(s.chunks, start);
+  // 开门就把一批块排上：第一块还在路上时，后面几块已经在并行下载
+  prefetch(s, idx, SEEK_AHEAD_CHUNKS, 1);
   while (pos <= end && !isClosed()) {
     const c = s.chunks[idx];
     if (!c) break;
-    if (!s.done.has(String(c.offset))) await ensureChunk(s, c);
+    if (!s.done.has(String(c.offset))) await ensureChunk(s, c, 1);
+    prefetch(s, idx + 1, READAHEAD_CHUNKS, 1);
     const from = Math.max(pos, c.offset);
     const to = Math.min(end, c.offset + c.size - 1);
     if (to >= from) {
       const buf = await readAt(s, from, to - from + 1);
       if (isClosed()) return;
-      res.write(buf);
+      if (!res.write(buf)) await drain(res);
       pos = to + 1;
     }
     idx += 1;
@@ -508,6 +658,7 @@ function metaOf(s) {
     size: s.size,
     bytes: Math.min(s.bytesDone, s.size),
     complete: !!s.complete,
+    caching: !s.complete && !!(s.pend && s.pend.size),
     file: s.fileRel || '',
   };
 }
@@ -521,6 +672,12 @@ async function sweep() {
   const now = Date.now();
   for (const [key, s] of sessions) {
     if (s.state === 'opening') continue;
+    // 还没缓存完就先不收：让后台缓存一路跑到底（用户明确要「尽量全量缓存」）。
+    // 顺手把上一轮失败 / 因为断网漏掉的块重新排上，等网络回来自己就补齐了。
+    if (!s.complete && s.client && s.servers) {
+      enqueueFullCache(s);
+      continue;
+    }
     if (now - (s.lastTouch || 0) < IDLE_CLOSE_MS) continue;
     sessions.delete(key);
     await closeSession(s);
