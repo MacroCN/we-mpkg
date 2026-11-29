@@ -30,6 +30,7 @@ const I18N = {
     quickDownload: '⬇ 直接下载', quickDownloadTip: '按推荐画质（{q}）直接加入下载中心，不用打开详情',
     quickQueued: '已加入下载中心：{t}（{q}）', quickBusy: '这个条目已有任务在跑',
     typeWeb: '网页', typeVideo: '视频', typeScene: '场景', typeApp: '应用', typeOther: '壁纸',
+    playOnline: '在线播放',
     typeTip: '类型：{t}',
     openSetup: '启动页：本地 / 远程 / 导入凭据', setupHint: '想切换本地 / 远程服务，或粘贴电脑上的凭据导入，点这个按钮回启动页（页面状态不会丢）。',
     quality: '画质', qHigh: '高画质（原尺寸）', qBalanced: '均衡（1/2 尺寸）', qSmooth: '流畅（1/4 尺寸）',
@@ -111,6 +112,7 @@ const I18N = {
     quickDownload: '⬇ Download', quickDownloadTip: 'Queue it at the recommended quality ({q}) without opening the details',
     quickQueued: 'Queued: {t} ({q})', quickBusy: 'This item already has a running task',
     typeWeb: 'Web', typeVideo: 'Video', typeScene: 'Scene', typeApp: 'App', typeOther: 'Wallpaper',
+    playOnline: 'Play online',
     typeTip: 'Type: {t}',
     openSetup: 'Launcher: local / remote / import credential', setupHint: 'Use this to switch local / remote service or paste a desktop credential; page state is kept.',
     quality: 'Quality', qHigh: 'High (native size)', qBalanced: 'Balanced (1/2)', qSmooth: 'Smooth (1/4)',
@@ -1142,6 +1144,13 @@ function openDetail(id, seed) {
   if ($('drawerMask')) $('drawerMask').classList.remove('hidden');
   $('drawer').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
+  // 「在线播放」只给视频类壁纸：直接抽 manifest 里的 mp4 边下边播
+  const playBtn = $('d-play');
+  if (playBtn) {
+    playBtn.href = `/player.html?id=${encodeURIComponent(id)}`;
+    playBtn.onclick = (ev) => { ev.preventDefault(); location.href = playBtn.href; };
+    playBtn.classList.toggle('hidden', typeOf(seed).key !== 'typeVideo');
+  }
   $('d-title').textContent = seed.title || id;
   if (seed.preview) $('d-preview').src = seed.preview;
   else $('d-preview').removeAttribute('src');
@@ -1168,6 +1177,7 @@ function openDetail(id, seed) {
     // 详情接口返回的 tags 比列表更全，用它重新判一次 Web 类型（下载按钮可能因此变灰）
     state.current.seed = Object.assign({}, state.current.seed, d);
     setDownloadLabel();
+    if (playBtn) playBtn.classList.toggle('hidden', typeOf(state.current.seed).key !== 'typeVideo');
   }).catch(() => { /* 保留卡片信息 */ });
 }
 

@@ -26,8 +26,8 @@
   document.documentElement.setAttribute('data-theme-mode', mode);
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=2.4.27" />
-<link rel="stylesheet" href="/dlcenter.css?v=2.4.27" />
+<link rel="stylesheet" href="/style.css?v=2.5.0" />
+<link rel="stylesheet" href="/dlcenter.css?v=2.5.0" />
 </head>
 <body>
 
@@ -143,7 +143,10 @@
     <button id="close" class="icon" aria-label="close">✕</button>
   </div>
   <div class="drawer-body">
-    <img id="d-preview" class="d-preview" alt="" />
+    <div class="d-media">
+      <img id="d-preview" class="d-preview" alt="" />
+      <a id="d-play" class="d-play hidden" href="#">▶ <span data-i18n="playOnline">在线播放</span></a>
+    </div>
     <div id="d-meta" class="meta"></div>
     <div id="d-tags" class="chips small"></div>
     <p id="d-desc" class="desc"></p>
@@ -305,8 +308,8 @@
 <!-- 回到顶部 -->
 <button id="toTop" class="to-top hidden" type="button" aria-label="回到顶部">↑</button>
 
-<script src="/joblib.js?v=2.4.27"></script>
-<script src="/app.js?v=2.4.27"></script>
-<script src="/dlcenter.js?v=2.4.27" defer></script>
+<script src="/joblib.js?v=2.5.0"></script>
+<script src="/app.js?v=2.5.0"></script>
+<script src="/dlcenter.js?v=2.5.0" defer></script>
 </body>
 </html>
