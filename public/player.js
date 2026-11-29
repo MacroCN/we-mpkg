@@ -75,7 +75,7 @@
   // 从大屏切小窗 / 从小窗回大屏时带的播放位置（秒），0 表示从头播
   const resumeAt = Math.max(0, Math.floor(Number(qs.get('t')) || 0));
   // 拉 meta 的最长等待：超过就按「连不上 Steam」处理，别让加载圈无限转
-  const META_TIMEOUT_MS = 70000;
+  const META_TIMEOUT_MS = 110000;
 
   /** 给任意 promise 套一个超时，超时抛带 timeout 标记的错误 */
   function withTimeout(p, ms) {

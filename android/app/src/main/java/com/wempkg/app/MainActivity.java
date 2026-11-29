@@ -1195,11 +1195,10 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        // 悬浮窗 WebView 只有 220×124dp，但 viewport 的 width=device-width 会按「屏幕宽」布局，
-        // 底部按钮条就被挤到窗口视野外（视频在左上角能看到、控件却看不见的根因）。
-        // 开 useWideViewPort + overview，让内容按窗口宽度缩放填满，控件回到窗口内。
+        // 悬浮窗只有 220×124dp，viewport 的 width=device-width 会按「屏幕宽」布局，把底部控件挤出窗口、
+        // 视频周围也多一圈黑边。useWideViewPort 让 player.html 注入的固定 viewport width=220 生效，
+        // 内容正好按窗口宽布局、无缩放无黑边（viewport 由 player.html 在加载时动态写，见该文件）。
         s.setUseWideViewPort(true);
-        s.setLoadWithOverviewMode(true);
         wv.setBackgroundColor(0xFF000000);
 
         wv.setWebViewClient(new WebViewClient() {
