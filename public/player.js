@@ -583,6 +583,7 @@
   } // end if (!isOverlayMini) 手势
 
   // ---------- 按钮 ----------
+  const seek = $('pc-seek');
   $('pc-play').addEventListener('click', togglePlay);
   $('pm-play').addEventListener('click', toggleMiniPlay);
   $('pc-full').addEventListener('click', toggleFullscreen);

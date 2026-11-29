@@ -2666,6 +2666,12 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         'com', 'wempkg', 'app', 'MainActivity.java'), 'utf8');
 
       assert.ok(js.includes('enterFullscreen') && js.includes('bridge.setImmersive(true)'), '全屏要切到原生沉浸式');
+
+      // 2.5.15：seek 必须显式取 #pc-seek 再绑定；2.5.9 起误删 `const seek = $('pc-seek')`，
+      // 顶层 `seek.addEventListener` 抛 ReferenceError，player.js 从这行开始全废 —— 小窗控件不显示、start() 不跑、一直卡「正在连接 Steam」
+      assert.ok(/const seek\s*=\s*\$\(['"]pc-seek['"]\)/.test(js), 'seek 要先取 #pc-seek 再 addEventListener，否则整段脚本因 ReferenceError 中断');
+      assert.ok(js.includes('seek.addEventListener'), '进度条仍要绑定事件');
+
       assert.ok(js.includes('isPortraitVideo') && js.includes('bridge.setOrientation(want)'), '全屏要按视频比例锁横竖屏');
       assert.ok(js.includes('DOUBLE_MS') && js.includes("seekBy(g.side === 'L' ? -10 : 10)"), '双击左退右进 10s');
       assert.ok(js.includes('LONG_MS') && js.includes('video.playbackRate = 3'), '长按右侧 3× 倍速');
