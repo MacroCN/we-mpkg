@@ -2757,8 +2757,29 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(java.includes('openNativePlayer') && appSrc.includes('openNativePlayer'),
         '原生播放页要有桥，网页能把绝对播放地址交过去');
       assert.ok(appSrc.includes("PLAYER_ENGINE_KEY") && appSrc.includes('function playItem')
-        && appSrc.includes("localStorage.getItem(PLAYER_ENGINE_KEY) === 'native'"),
-        '播放器内核要能切换，且原生不可用时自动退回网页弹层');
+        && appSrc.includes("localStorage.getItem(PLAYER_ENGINE_KEY) === 'web'"),
+        '播放器内核要能切换，默认原生、选了网页才走网页弹层');
+
+      // 2.5.19：Media3 + 硬解 + FFmpeg 音频兜底（用户定下的技术路线）
+      assert.ok(playerAct.includes('DefaultRenderersFactory') && playerAct.includes('EXTENSION_RENDERER_MODE_ON')
+        && playerAct.includes('setEnableDecoderFallback(true)'),
+        '原生内核要「硬解优先 + 失败回退软解」，并给 FFmpeg 扩展渲染器留位');
+      assert.ok(playerAct.includes('handleAudioDecodeFailure') && playerAct.includes('api/play/audio'),
+        '音轨平台解不了时要走 FFmpeg 音频兜底，不能直接报错退出');
+      assert.ok(playerAct.includes('GestureDetector') && playerAct.includes('SEEK_STEP_MS')
+        && playerAct.includes('LONG_PRESS_SPEED'),
+        '原生播放页要搬网页手势：双击左右 ±10 秒、长按 3×、左右滑调亮度音量');
+      assert.ok(playerAct.includes('enterPip()') && playerAct.includes('小窗'),
+        '原生播放页要有显式的「切小窗」按钮，不能只靠按 Home 自动进 PiP');
+      assert.ok(appSrc.includes('openNativePlayerWithAudio'),
+        '网页要把音轨兜底地址一起交给原生播放页');
+      const vpAudioSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
+      assert.ok(vpAudioSrc.includes('serveAudioFallback') && vpAudioSrc.includes("'-c:a', 'aac'")
+        && vpAudioSrc.includes('findFfmpeg'),
+        '音频兜底要用仓库自带的 ffmpeg 抽 AAC（不引入额外的 JNI 依赖）');
+      const srvSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+      assert.ok(srvSrc.includes("'/api/play/audio'") && srvSrc.includes('/api/hub/play/audio'),
+        '主服务要把 /api/play/audio 转发到下载中心');
 
       // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
       assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')

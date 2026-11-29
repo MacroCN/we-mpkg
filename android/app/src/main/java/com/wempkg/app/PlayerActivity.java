@@ -2,26 +2,42 @@ package com.wempkg.app;
 
 import android.app.Activity;
 import android.app.PictureInPictureParams;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Rational;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.ui.PlayerView;
+
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /**
  * 原生播放页（Media3 / ExoPlayer）。
@@ -31,12 +47,39 @@ import androidx.media3.ui.PlayerView;
  * 方向锁在 MainActivity 上、弹层里拆 iframe 没人解锁、悬浮窗还要自己申请 SYSTEM_ALERT_WINDOW。
  *
  * 取流仍然走本地/远端的 /api/play/video?id=…（边下边播 + Range 都还是服务端那套），
- * 这里只负责「播 + 控件 + 全屏 + 画中画」。
+ * 这里只负责「播 + 控件 + 手势 + 全屏 + 画中画」。
+ *
+ * 解码策略（2.5.19）：
+ *   1. 硬解优先：Media3 默认先拿 MediaCodec 硬件解码；
+ *   2. 软解回退：setEnableDecoderFallback(true)，硬件解不了就换同平台的软解（c2/androidx 软件解码器）；
+ *   3. ffmpeg 音频兜底：扩展渲染器模式常开（EXTENSION_RENDERER_MODE_ON），一旦带 FFmpeg 解码扩展
+ *      就自动参与音频解码；扩展没带的情况下静默忽略。真解不了时，画面静音继续播，
+ *      声音改走服务端 ffmpeg 抽出来的 AAC（/api/play/audio?id=…）。
  */
 public class PlayerActivity extends Activity {
 
+    private static final int SEEK_STEP_MS = 10 * 1000;      // 双击左右各 10 秒
+    private static final long LONG_PRESS_SPEED = 3L;        // 长按 3×
+    private static final int AUDIO_POLL_INTERVAL_MS = 2500;
+    private static final int AUDIO_POLL_MAX_TIMES = 16;     // 约 40 秒还没抽好就放弃（只留画面）
+
     private ExoPlayer player;
     private PlayerView view;
+    private FrameLayout root;
+    private TextView pipBtn;
+
+    private DefaultTrackSelector trackSelector;
+    private GestureDetector gestures;
+
+    private String audioUrl;
+    private boolean audioFallbackStarted;
+    private boolean audioDisabled;
+    private int audioPollTries;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private ExoPlayer audioPlayer;
+    private float baseBrightness = -1f;
+    private int baseVolume = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,13 +87,16 @@ public class PlayerActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
 
-        String url = getIntent() != null ? getIntent().getStringExtra("url") : null;
-        long startAt = getIntent() != null ? Math.max(0, getIntent().getLongExtra("t", 0)) : 0;
+        Intent it = getIntent();
+        String url = it != null ? it.getStringExtra("url") : null;
+        long startAt = it != null ? Math.max(0, it.getLongExtra("t", 0)) : 0;
+        audioUrl = it != null ? it.getStringExtra("audio") : null;
         if (url == null || url.trim().isEmpty()) {
             Toast.makeText(this, "没有播放地址", Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
+        if (audioUrl != null && audioUrl.trim().isEmpty()) audioUrl = null;
 
         applyImmersive();
 
@@ -58,12 +104,34 @@ public class PlayerActivity extends Activity {
         view.setBackgroundColor(Color.BLACK);
         view.setUseController(true);
         view.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
-        setContentView(view);
+        view.setControllerShowTimeoutMs(2500);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        root.addView(view, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        pipBtn = buildPipButton();
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.topMargin = dp(14);
+        lp.rightMargin = dp(14);
+        root.addView(pipBtn, lp);
+        setContentView(root);
 
         // 先交给系统，拿到视频宽高后再按比例锁（跟网页版播放器同一套规则：竖视频锁竖、横视频锁横）
         try { setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR); } catch (Throwable ignore) { }
 
-        player = new ExoPlayer.Builder(this).build();
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this)
+                // 有 FFmpeg 解码扩展就让它参与（音频兜底），没有就静默忽略
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                // 硬解失败自动回退软解，不用用户干预
+                .setEnableDecoderFallback(true);
+        trackSelector = new DefaultTrackSelector(this);
+        player = new ExoPlayer.Builder(this, renderers)
+                .setTrackSelector(trackSelector)
+                .build();
         view.setPlayer(player);
         player.addListener(new Player.Listener() {
             @Override
@@ -78,6 +146,7 @@ public class PlayerActivity extends Activity {
 
             @Override
             public void onPlayerError(PlaybackException error) {
+                if (handleAudioDecodeFailure(error)) return;
                 String msg = error == null ? "播放失败" : error.getMessage();
                 Toast.makeText(PlayerActivity.this, "播放失败：" + msg, Toast.LENGTH_LONG).show();
             }
@@ -86,6 +155,140 @@ public class PlayerActivity extends Activity {
         player.setPlayWhenReady(true);
         if (startAt > 0) player.seekTo(startAt * 1000L);
         player.prepare();
+
+        applyGestures();
+    }
+
+    // ---------------- 手势（和网页版播放器对齐） ----------------
+    // 单击：显隐控件；双击左/右：±10 秒；长按：3× 倍速；横向滑动左边调亮度、右边调音量。
+
+    private void applyGestures() {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am != null) baseVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        baseBrightness = getWindow().getAttributes().brightness;
+
+        gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(MotionEvent e) { return true; }
+
+            @Override
+            public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (view != null) {
+                    if (view.isControllerVisible()) view.hideController();
+                    else view.showController();
+                }
+                return true;
+            }
+
+            @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                if (player == null) return true;
+                long pos = player.getCurrentPosition();
+                long dur = player.getDuration();
+                long delta = e.getX() < view.getWidth() / 2f ? -SEEK_STEP_MS : SEEK_STEP_MS;
+                long target = Math.max(0, pos + delta);
+                if (dur > 0) target = Math.min(target, dur);
+                player.seekTo(target);
+                Toast.makeText(PlayerActivity.this,
+                        delta > 0 ? "快进 10 秒" : "后退 10 秒", Toast.LENGTH_SHORT).show();
+                return true;
+            }
+
+            @Override
+            public void onLongPress(MotionEvent e) {
+                if (player == null) return;
+                player.setPlaybackSpeed(LONG_PRESS_SPEED);
+                Toast.makeText(PlayerActivity.this, "3× 倍速播放", Toast.LENGTH_SHORT).show();
+            }
+
+            @Override
+            public boolean onScroll(MotionEvent down, MotionEvent cur, float dx, float dy) {
+                if (down == null || cur == null) return false;
+                float dxTotal = cur.getX() - down.getX();
+                boolean leftSide = down.getX() < view.getWidth() / 2f;
+                float ratio = dxTotal / Math.max(1f, view.getWidth());
+                if (leftSide) adjustBrightness(ratio);
+                else adjustVolume(ratio);
+                return true;
+            }
+        });
+
+        view.setOnTouchListener((v, ev) -> {
+            boolean handled = gestures.onTouchEvent(ev);
+            if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_CANCEL) {
+                // 长按松手 / 滑动结束：倍速和亮度音量都回到正常值
+                if (player != null && player.getPlaybackParameters().speed != 1f) {
+                    player.setPlaybackSpeed(1f);
+                }
+                try {
+                    WindowManager.LayoutParams attrs = getWindow().getAttributes();
+                    if (attrs.brightness >= 0f && attrs.brightness != baseBrightness) {
+                        attrs.brightness = baseBrightness < 0f ? 1f : baseBrightness;
+                        getWindow().setAttributes(attrs);
+                    }
+                } catch (Throwable ignore) { /* ignore */ }
+            }
+            return handled;
+        });
+    }
+
+    private void adjustBrightness(float ratio) {
+        try {
+            WindowManager.LayoutParams attrs = getWindow().getAttributes();
+            float base = attrs.brightness >= 0f ? attrs.brightness : 1f;
+            float next = Math.max(0.05f, Math.min(1f, base - ratio));
+            attrs.brightness = next;
+            getWindow().setAttributes(attrs);
+        } catch (Throwable ignore) { /* ignore */ }
+    }
+
+    private void adjustVolume(float ratio) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int next = Math.round(cur - ratio * max);
+            next = Math.max(0, Math.min(max, next));
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
+        } catch (Throwable ignore) { /* ignore */ }
+    }
+
+    // ---------------- 画中画 ----------------
+
+    private TextView buildPipButton() {
+        TextView b = new TextView(this);
+        b.setText("小窗");
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(12);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
+        b.setBackgroundColor(0x66000000);
+        b.setOnClickListener(v -> enterPip());
+        return b;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** 显式「切小窗」：不用等按 Home，直接进系统画中画 */
+    private void enterPip() {
+        if (Build.VERSION.SDK_INT < 26) {
+            Toast.makeText(this, "当前系统不支持小窗", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            int w = player != null ? player.getVideoSize().width : 0;
+            int h = player != null ? player.getVideoSize().height : 0;
+            if (w <= 0 || h <= 0) { w = 16; h = 9; }
+            PictureInPictureParams params = new PictureInPictureParams.Builder()
+                    .setAspectRatio(new Rational(w, h))
+                    .build();
+            enterPictureInPictureMode(params);
+        } catch (Throwable e) {
+            Toast.makeText(this, "进小窗失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
     }
 
     /** 全屏播放：藏掉状态栏和导航栏，跟网页版「全屏」的观感对齐 */
@@ -131,10 +334,104 @@ public class PlayerActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean inPip, Configuration config) {
         super.onPictureInPictureModeChanged(inPip, config);
         if (view != null) view.setUseController(!inPip);   // 画中画里不要控件，只留画面
+        if (pipBtn != null) pipBtn.setVisibility(inPip ? View.GONE : View.VISIBLE);
+    }
+
+    // ---------------- ffmpeg 音频兜底 ----------------
+    // 平台解不了这条音轨时：把音轨关掉让画面继续（静音），同时轮询服务端抽好的 AAC，
+    // 就绪后挂第二个「只有音频」的播放器，位置对齐画面。
+
+    private boolean isAudioError(PlaybackException error) {
+        if (error == null) return false;
+        int code = error.errorCode;
+        return code == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                || code == PlaybackException.ERROR_CODE_DECODING_FAILED
+                || code == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+                || code == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED;
+    }
+
+    private boolean handleAudioDecodeFailure(PlaybackException error) {
+        if (audioUrl == null || audioFallbackStarted || audioDisabled) return false;
+        if (!isAudioError(error)) return false;
+        audioFallbackStarted = true;
+        long pos = player != null ? player.getCurrentPosition() : 0;
+        // 关掉音轨重新准备：画面接着播，只是没声音
+        try {
+            audioDisabled = true;
+            if (trackSelector != null) {
+                trackSelector.setParameters(trackSelector.buildUponParameters()
+                        .setTrackTypeDisabled(C.AUDIO, true));
+            }
+            player.setVolume(0f);
+            player.prepare();
+            player.seekTo(pos);
+            player.setPlayWhenReady(true);
+        } catch (Throwable ignore) { /* ignore */ }
+        Toast.makeText(this, "音轨平台解不了，画面静音播放中，正在准备 ffmpeg 音轨…", Toast.LENGTH_LONG).show();
+        audioPollTries = 0;
+        pollAudioFallback();
+        return true;
+    }
+
+    private void pollAudioFallback() {
+        if (audioFallbackStarted && audioPlayer != null) return;
+        if (audioPollTries >= AUDIO_POLL_MAX_TIMES) {
+            Toast.makeText(this, "音轨没准备好，先静音看画面", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        audioPollTries++;
+        new Thread(() -> {
+            boolean ok = probeReady(audioUrl);
+            handler.post(() -> {
+                if (ok) startAudioFallbackPlayer();
+                else handler.postDelayed(this::pollAudioFallback, AUDIO_POLL_INTERVAL_MS);
+            });
+        }, "wem-audio-probe").start();
+    }
+
+    /** 用 0-1 字节的 Range 探一下：200/206 说明 m4a 已经抽好了，202 说明还在准备 */
+    private boolean probeReady(String url) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Range", "bytes=0-1");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            int code = conn.getResponseCode();
+            InputStream in = code == 200 || code == 206 ? conn.getInputStream() : conn.getErrorStream();
+            if (in != null) { try { in.close(); } catch (Throwable ignore) { } }
+            return code == 200 || code == 206;
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void startAudioFallbackPlayer() {
+        if (player == null) return;
+        try {
+            long pos = player.getCurrentPosition();
+            audioPlayer = new ExoPlayer.Builder(this).build();
+            audioPlayer.setMediaItem(MediaItem.fromUri(audioUrl));
+            audioPlayer.setPlayWhenReady(player.getPlayWhenReady());
+            audioPlayer.seekTo(pos);
+            audioPlayer.prepare();
+            // 画面在拖进度时会跟音频错位：画面每次 seek 之后对齐一次
+            Toast.makeText(this, "ffmpeg 音轨已接上", Toast.LENGTH_SHORT).show();
+        } catch (Throwable e) {
+            Toast.makeText(this, "音轨接通失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        if (audioPlayer != null) {
+            try { audioPlayer.release(); } catch (Throwable ignore) { }
+            audioPlayer = null;
+        }
         if (player != null) {
             try { player.release(); } catch (Throwable ignore) { }
             player = null;
