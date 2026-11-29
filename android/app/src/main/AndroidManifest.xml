@@ -52,6 +52,18 @@
             </intent-filter>
         </activity>
 
+        <!-- 原生播放页（Media3/ExoPlayer）：全屏播放 + 系统画中画（PiP）。
+             supportsPictureInPicture 让用户按 Home / 切应用时自动缩成系统小窗；
+             configChanges 里必须带 screenSize|smallestScreenSize|screenLayout|orientation，否则 PiP 进出会重建 Activity。 -->
+        <activity
+            android:name=".PlayerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|colorMode|density|fontScale|layoutDirection|locale"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:theme="@style/AppTheme" />
+
         <!-- 后台保活：下载/打包期间挂一条前台通知，降低被系统回收的概率 -->
         <service
             android:name=".KeepAliveService"

@@ -31,6 +31,10 @@ const I18N = {
     quickQueued: '已加入下载中心：{t}（{q}）', quickBusy: '这个条目已有任务在跑',
     typeWeb: '网页', typeVideo: '视频', typeScene: '场景', typeApp: '应用', typeOther: '壁纸',
     playOnline: '在线播放',
+    playerEngineTitle: '播放器内核',
+    playerEngineWeb: '网页播放器',
+    playerEngineNative: '原生 ExoPlayer（实验）',
+    playerEngineHint: '原生内核支持系统画中画、方向与后台都由系统管；觉得不合适随时切回网页播放器。',
     typeTip: '类型：{t}',
     openSetup: '启动页：本地 / 远程 / 导入凭据', setupHint: '想切换本地 / 远程服务，或粘贴电脑上的凭据导入，点这个按钮回启动页（页面状态不会丢）。',
     quality: '画质', qHigh: '高画质（原尺寸）', qBalanced: '均衡（1/2 尺寸）', qSmooth: '流畅（1/4 尺寸）',
@@ -113,6 +117,10 @@ const I18N = {
     quickQueued: 'Queued: {t} ({q})', quickBusy: 'This item already has a running task',
     typeWeb: 'Web', typeVideo: 'Video', typeScene: 'Scene', typeApp: 'App', typeOther: 'Wallpaper',
     playOnline: 'Play online',
+    playerEngineTitle: 'Player engine',
+    playerEngineWeb: 'Web player',
+    playerEngineNative: 'Native ExoPlayer (experimental)',
+    playerEngineHint: 'The native engine uses system picture-in-picture and lets the system handle orientation and background. Switch back anytime.',
     typeTip: 'Type: {t}',
     openSetup: 'Launcher: local / remote / import credential', setupHint: 'Use this to switch local / remote service or paste a desktop credential; page state is kept.',
     quality: 'Quality', qHigh: 'High (native size)', qBalanced: 'Balanced (1/2)', qSmooth: 'Smooth (1/4)',
@@ -1148,7 +1156,7 @@ function openDetail(id, seed) {
   const playBtn = $('d-play');
   if (playBtn) {
     playBtn.href = `/player.html?id=${encodeURIComponent(id)}`;
-    playBtn.onclick = (ev) => { ev.preventDefault(); openPlayer(id); };
+    playBtn.onclick = (ev) => { ev.preventDefault(); playItem(id); };
     playBtn.classList.toggle('hidden', typeOf(seed).key !== 'typeVideo');
   }
   $('d-title').textContent = seed.title || id;
@@ -1220,6 +1228,30 @@ function ensurePlayerOverlay() {
   return { overlay, frame };
 }
 
+// ---------- 播放器内核：网页弹层 / 原生 ExoPlayer ----------
+// 设置里可切；默认网页，原生不可用（旧 APK 没这个桥）时自动退回网页弹层，保证点了就能播。
+const PLAYER_ENGINE_KEY = 'playerEngine';
+function playerEngine() {
+  try { return localStorage.getItem(PLAYER_ENGINE_KEY) === 'native' ? 'native' : 'web'; } catch { return 'web'; }
+}
+function nativePlayerReady() {
+  return !!(window.Android && typeof window.Android.openNativePlayer === 'function');
+}
+/** 统一的播放入口：详情页「在线播放」和小窗恢复都走这里 */
+function playItem(id, at) {
+  const pos = Math.max(0, Math.floor(Number(at) || 0));
+  if (playerEngine() === 'native' && nativePlayerReady()) {
+    const url = location.origin + '/api/play/video?id=' + encodeURIComponent(id);
+    try { window.Android.openNativePlayer(url, String(pos)); return; } catch { /* 落到网页播放器 */ }
+  }
+  openPlayer(id, at);
+}
+function applyPlayerEngine(v) {
+  const mode = v === 'native' ? 'native' : 'web';
+  try { localStorage.setItem(PLAYER_ENGINE_KEY, mode); } catch { /* 隐私模式 */ }
+  document.querySelectorAll('input[name="playerEngine"]').forEach((el) => { el.checked = el.value === mode; });
+}
+
 function openPlayer(id, at) {
   const { overlay, frame } = ensurePlayerOverlay();
   const pos = Math.max(0, Math.floor(Number(at) || 0));
@@ -1278,7 +1310,7 @@ window.addEventListener('message', (ev) => {
 // 原生全局小窗点「恢复」时回调：带上小窗里的播放位置（和壁纸 id），重开主弹层并从同一进度接着播
 window.WE_PLAYER = {
   // 原生侧拦到 /player.html 导航时就用这个入口，保证播放留在当前页的弹层里
-  open(id, at) { openPlayer(id, at); },
+  open(id, at) { playItem(id, at); },
   restoreFromOverlay(at, id) {
     // 小窗跨应用存在期间，主页可能已经被关掉抽屉、甚至换了别的内容，
     // 所以 id 由原生带过来时以它为准，不再只认 state.current
@@ -1289,7 +1321,7 @@ window.WE_PLAYER = {
         state.current = { id: want, seed };
       }
     }
-    if (state.current) openPlayer(state.current.id, at);
+    if (state.current) playItem(state.current.id, at);
   },
 };
 
@@ -2047,6 +2079,11 @@ function wire() {
   if ($('themeBtn')) $('themeBtn').onclick = cycleTheme;
   document.querySelectorAll('input[name="themeMode"]').forEach((el) => {
     el.onchange = () => applyTheme(el.value);
+  });
+  // 播放器内核（网页 / 原生 ExoPlayer）：只存这台设备，切了立刻生效，下次播放按新设置走
+  document.querySelectorAll('input[name="playerEngine"]').forEach((el) => {
+    el.checked = el.value === playerEngine();
+    el.onchange = () => applyPlayerEngine(el.value);
   });
   if ($('checkUpdate')) $('checkUpdate').onclick = checkUpdate;
   if ($('updateBannerGo')) {
