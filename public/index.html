@@ -26,8 +26,8 @@
   document.documentElement.setAttribute('data-theme-mode', mode);
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=2.5.8" />
-<link rel="stylesheet" href="/dlcenter.css?v=2.5.8" />
+<link rel="stylesheet" href="/style.css?v=2.5.9" />
+<link rel="stylesheet" href="/dlcenter.css?v=2.5.9" />
 </head>
 <body>
 
@@ -308,8 +308,13 @@
 <!-- 回到顶部 -->
 <button id="toTop" class="to-top hidden" type="button" aria-label="回到顶部">↑</button>
 
-<script src="/joblib.js?v=2.5.8"></script>
-<script src="/app.js?v=2.5.8"></script>
-<script src="/dlcenter.js?v=2.5.8" defer></script>
+<!-- 在线播放：主页上的悬浮弹层，内嵌 iframe 播放器；返回只关弹层、不刷新主页 -->
+<div id="playerOverlay" class="player-dialog hidden">
+  <iframe id="playerFrame" class="player-frame" title="在线播放" allow="autoplay; fullscreen" allowfullscreen></iframe>
+</div>
+
+<script src="/joblib.js?v=2.5.9"></script>
+<script src="/app.js?v=2.5.9"></script>
+<script src="/dlcenter.js?v=2.5.9" defer></script>
 </body>
 </html>
