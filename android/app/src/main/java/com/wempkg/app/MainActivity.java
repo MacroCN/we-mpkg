@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     private int setupPadLeft, setupPadTop, setupPadRight, setupPadBottom;
     /** 播放器全局小窗：悬浮窗里的小 WebView（其它应用之上也能看） */
     private WebView miniWeb;
+    private android.widget.FrameLayout miniRoot;
     private android.view.WindowManager overlayWm;
     private android.view.WindowManager.LayoutParams miniLp;
 
@@ -459,16 +460,35 @@ public class MainActivity extends Activity {
                 });
             }
 
-            /** 打开全局小窗（悬浮窗内的小播放器，URL 由网页构造为本地 /player.html?mini=1…） */
+            /** 打开全局小窗（悬浮窗内的小播放器，URL 由网页构造为本地 /player.html?mini=1…）
+             *  返回 "ok" 表示小窗已经开出来了，网页这时才收掉大屏弹层；
+             *  返回 "needpermission" 表示没授权、已跳设置，网页保留弹层等授权；
+             *  其它情况返回 "fail:原因"，网页什么都不做。 */
             @android.webkit.JavascriptInterface
-            public void openOverlayMini(final String url) {
-                if (!canUseBridge()) return;
+            public String openOverlayMini(final String url) {
+                if (!canUseBridge()) return "fail:bridge";
+                final String[] out = { "fail:init" };
+                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
-                        if (!hasOverlayPermissionInternal()) { ensureOverlayPermission(); return; }
-                        doOpenOverlayMini(url);
+                        try {
+                            if (url == null || url.trim().isEmpty()) { out[0] = "fail:url"; return; }
+                            if (!hasOverlayPermissionInternal()) {
+                                ensureOverlayPermission();
+                                out[0] = "needpermission";
+                                return;
+                            }
+                            out[0] = doOpenOverlayMini(url) ? "ok" : "fail:create";
+                        } catch (Exception e) {
+                            out[0] = "fail:" + e.getMessage();
+                        } finally {
+                            latch.countDown();
+                        }
                     }
                 });
+                // JS 桥在后台线程被调用，等 UI 线程把悬浮窗加进去再回结果（最多 2 秒）
+                try { latch.await(2, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception ignore) { }
+                return out[0];
             }
 
             /** 关掉全局小窗（不恢复大屏，纯关闭） */
@@ -1156,18 +1176,19 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 创建全局小窗：一个悬浮在右下角的小 WebView，加载本地 /player.html?mini=1 */
-    private void doOpenOverlayMini(final String url) {
+    /** 创建全局小窗：一个可拖动的小 WebView，加载本地 /player.html?mini=1；成功返回 true */
+    private boolean doOpenOverlayMini(final String url) {
         if (miniWeb != null) closeOverlayMiniInternal();
-        if (url == null || url.trim().isEmpty()) return;
+        if (url == null || url.trim().isEmpty()) return false;
         if (!isSameOrigin(Uri.parse(url), trustedOrigin)) {
             status("✘ 小窗地址不在可信源内");
-            return;
+            return false;
         }
         float density = getResources().getDisplayMetrics().density;
         if (density <= 0) density = 1f;
-        int w = Math.round(160 * density);
-        int h = Math.round(90 * density);
+        final int w = Math.round(200 * density);
+        final int h = Math.round(112 * density);
+        final int barH = Math.round(20 * density);   // 顶部拖拽条：只有这条能拖，视频区域照常响应触控
 
         final WebView wv = new WebView(this);
         WebSettings s = wv.getSettings();
@@ -1186,56 +1207,132 @@ public class MainActivity extends Activity {
             }
         });
 
-        // 小窗内的精简控制：恢复大屏 / 关闭（小窗只加载本地受控页面，不做额外来源校验）
+        // 小窗内的精简控制：恢复大屏（带播放位置） / 关闭（小窗只加载本地受控页面，不做额外来源校验）
         wv.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface
-            public void restoreOverlayMini() { restoreOverlayMiniInternal(); }
+            public void restoreOverlayMini(String pos) {
+                double t = 0;
+                try { t = Double.parseDouble(pos == null ? "" : pos.trim()); } catch (Exception ignore) { }
+                restoreOverlayMiniInternal(t);
+            }
             @android.webkit.JavascriptInterface
             public void closeOverlayMini() { closeOverlayMiniInternal(); }
         }, "Mini");
 
-        int type = android.os.Build.VERSION.SDK_INT >= 26
+        final int type = android.os.Build.VERSION.SDK_INT >= 26
                 ? android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : android.view.WindowManager.LayoutParams.TYPE_PHONE;
-        android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(
+        // 用屏幕绝对坐标（左上角为原点）摆位置，拖拽时直接改 x/y 最省事
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        final int screenW = dm.widthPixels;
+        final int screenH = dm.heightPixels;
+        int startX = Math.max(0, screenW - w - Math.round(12 * density));
+        int startY = Math.max(0, screenH - h - Math.round(64 * density));
+
+        final android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(
                 w, h, type,
                 android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 android.graphics.PixelFormat.TRANSLUCENT);
-        lp.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.END;
-        lp.x = Math.round(12 * density);
-        lp.y = Math.round(12 * density);
+        lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+        lp.x = startX;
+        lp.y = startY;
+
+        // 容器：上面一条半透明拖拽条 + 下面铺满的小播放器
+        final android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(0xFF000000);
+        android.widget.FrameLayout.LayoutParams wvLp = new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+        wvLp.topMargin = barH;   // 给小窗顶部留出拖拽条，视频从条下面开始
+        root.addView(wv, wvLp);
+        android.view.View bar = new android.view.View(this);
+        bar.setBackgroundColor(0x66FFFFFF);
+        android.widget.FrameLayout.LayoutParams barLp = new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, barH);
+        barLp.gravity = android.view.Gravity.TOP;
+        root.addView(bar, barLp);
+
+        // 拖拽：在拖拽条上滑动，实时 updateViewLayout；松手后把新位置记下来，下次沿用
+        final float[] down = new float[2];
+        final int[] origin = new int[2];
+        bar.setOnTouchListener(new android.view.View.OnTouchListener() {
+            @Override public boolean onTouch(android.view.View v, android.view.MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        down[0] = e.getRawX();
+                        down[1] = e.getRawY();
+                        origin[0] = lp.x;
+                        origin[1] = lp.y;
+                        return true;
+                    case android.view.MotionEvent.ACTION_MOVE: {
+                        int nx = origin[0] + Math.round(e.getRawX() - down[0]);
+                        int ny = origin[1] + Math.round(e.getRawY() - down[1]);
+                        lp.x = clamp(nx, 0, Math.max(0, screenW - w));
+                        lp.y = clamp(ny, 0, Math.max(0, screenH - h));
+                        try { if (overlayWm != null) overlayWm.updateViewLayout(root, lp); } catch (Exception ignore) { }
+                        return true;
+                    }
+                    case android.view.MotionEvent.ACTION_UP:
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        try {
+                            getPreferences(MODE_PRIVATE).edit()
+                                    .putInt("miniX", lp.x).putInt("miniY", lp.y).apply();
+                        } catch (Exception ignore) { }
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        // 拖过的位置优先，其次回到默认右下角
+        android.content.SharedPreferences sp = getPreferences(MODE_PRIVATE);
+        int savedX = sp.getInt("miniX", -1);
+        int savedY = sp.getInt("miniY", -1);
+        if (savedX >= 0) lp.x = clamp(savedX, 0, Math.max(0, screenW - w));
+        if (savedY >= 0) lp.y = clamp(savedY, 0, Math.max(0, screenH - h));
 
         overlayWm = (android.view.WindowManager) getSystemService(WINDOW_SERVICE);
         try {
-            overlayWm.addView(wv, lp);
+            overlayWm.addView(root, lp);
         } catch (Exception e) {
             wv.destroy();
             status("✘ 悬浮窗创建失败: " + e.getMessage());
-            return;
+            return false;
         }
         miniWeb = wv;
+        miniRoot = root;
         miniLp = lp;
         wv.loadUrl(url);
+        return true;
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 
     /** 关掉全局小窗（纯关闭，不回大屏） */
     private void closeOverlayMiniInternal() {
         runOnUiThread(new Runnable() {
             @Override public void run() {
-                if (miniWeb == null) return;
-                try { if (overlayWm != null) overlayWm.removeView(miniWeb); } catch (Exception ignore) { }
-                miniWeb.destroy();
+                if (miniWeb == null && miniRoot == null) return;
+                android.view.View v = miniRoot != null ? (android.view.View) miniRoot : miniWeb;
+                try { if (overlayWm != null && v != null) overlayWm.removeView(v); } catch (Exception ignore) { }
+                try { if (miniWeb != null) miniWeb.destroy(); } catch (Exception ignore) { }
                 miniWeb = null;
+                miniRoot = null;
+                miniLp = null;
             }
         });
     }
 
-    /** 小窗里的「恢复」：关悬浮窗，让主页重新打开播放弹层 */
-    private void restoreOverlayMiniInternal() {
+    /** 小窗里的「恢复」：关悬浮窗，让主页重新打开播放弹层，并把小窗里的播放位置带回去 */
+    private void restoreOverlayMiniInternal(final double pos) {
         closeOverlayMiniInternal();
         if (web != null) {
+            double t = (pos > 0 && !Double.isNaN(pos) && !Double.isInfinite(pos)) ? Math.floor(pos) : 0;
             web.evaluateJavascript(
-                "window.WE_PLAYER && window.WE_PLAYER.restoreFromOverlay && window.WE_PLAYER.restoreFromOverlay()",
+                "window.WE_PLAYER && window.WE_PLAYER.restoreFromOverlay && window.WE_PLAYER.restoreFromOverlay("
+                        + (long) t + ")",
                 null);
         }
     }
@@ -1243,10 +1340,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         // 退出时回收全局小窗（悬浮窗里的 WebView 不销毁会泄漏）
-        if (miniWeb != null) {
-            try { if (overlayWm != null) overlayWm.removeView(miniWeb); } catch (Exception ignore) { }
-            miniWeb.destroy();
+        if (miniWeb != null || miniRoot != null) {
+            android.view.View v = miniRoot != null ? (android.view.View) miniRoot : miniWeb;
+            try { if (overlayWm != null && v != null) overlayWm.removeView(v); } catch (Exception ignore) { }
+            try { if (miniWeb != null) miniWeb.destroy(); } catch (Exception ignore) { }
             miniWeb = null;
+            miniRoot = null;
         }
         // 只有用户明确点「退出」才把 Node 带走；
         // 返回键/退到后台/系统回收都保留进程，下载与打包继续跑

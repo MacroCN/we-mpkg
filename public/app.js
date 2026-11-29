@@ -1192,14 +1192,16 @@ function closeDetail() {
 
 // ---------- 在线播放弹层 ----------
 // 播放器是主页里的一个 iframe 悬浮层，不整页跳转，返回时只关层、主页和详情抽屉状态都不丢
-function openPlayer(id) {
+function openPlayer(id, at) {
   const overlay = $('playerOverlay');
   const frame = $('playerFrame');
+  const pos = Math.max(0, Math.floor(Number(at) || 0));
+  const url = '/player.html?id=' + encodeURIComponent(id) + (pos > 0 ? '&t=' + pos : '');
   if (!overlay || !frame) {
-    location.href = '/player.html?id=' + encodeURIComponent(id);
+    location.href = url;
     return;
   }
-  frame.src = '/player.html?id=' + encodeURIComponent(id);
+  frame.src = url;
   overlay.classList.remove('hidden');
 }
 
@@ -1215,10 +1217,10 @@ window.addEventListener('message', (ev) => {
   if (ev.data && ev.data.type === 'player:close') closePlayer();
 });
 
-// 原生全局小窗点「恢复」时回调：重新打开当前壁纸的播放弹层（悬浮窗由原生关掉）
+// 原生全局小窗点「恢复」时回调：带上小窗里的播放位置，重开主弹层并从同一进度接着播
 window.WE_PLAYER = {
-  restoreFromOverlay() {
-    if (state.current) openPlayer(state.current.id);
+  restoreFromOverlay(at) {
+    if (state.current) openPlayer(state.current.id, at);
   },
 };
 

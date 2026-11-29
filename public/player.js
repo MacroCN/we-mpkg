@@ -31,6 +31,8 @@
     bright: '亮度',
     network: '连不上 Steam：请确认已登录并开着加速器/VPN',
     decode: '视频数据异常：分块下载可能失败，点重试会补上缺的部分',
+    overlayPerm: '请在系统设置里允许「显示在其他应用上层」，授权后自动开小窗',
+    slow: '连接 Steam 比较慢，仍在重试…',
   } : {
     connecting: 'Contacting Steam…',
     ready: 'Preparing stream…',
@@ -47,6 +49,8 @@
     bright: 'Brightness',
     network: 'Cannot reach Steam: check sign-in and VPN/proxy',
     decode: 'Bad video data: chunks may have failed, retry to fill the gaps',
+    overlayPerm: 'Allow "Display over other apps" in Settings; the mini window opens automatically after that',
+    slow: 'Steam is slow to answer, still retrying…',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -67,6 +71,22 @@
   const miniBridge = window.Mini || null;
   // 本次以「全局小窗」身份打开（原生悬浮窗加载 /player.html?mini=1）
   const isOverlayMini = qs.get('mini') === '1';
+  // 从大屏切小窗 / 从小窗回大屏时带的播放位置（秒），0 表示从头播
+  const resumeAt = Math.max(0, Math.floor(Number(qs.get('t')) || 0));
+  // 拉 meta 的最长等待：超过就按「连不上 Steam」处理，别让加载圈无限转
+  const META_TIMEOUT_MS = 30000;
+
+  /** 给任意 promise 套一个超时，超时抛带 timeout 标记的错误 */
+  function withTimeout(p, ms) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const err = new Error(T.network || 'timeout');
+        err.timeout = true;
+        reject(err);
+      }, ms);
+      p.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+    });
+  }
 
   let meta = null;
   let pollTimer = null;
@@ -370,14 +390,52 @@
   }
 
   function overlayMiniUrl() {
-    return '/player.html?mini=1&id=' + encodeURIComponent(itemId);
+    // 带上当前播放位置，悬浮窗接管后从同一进度接着播（进度继承）
+    const at = Math.max(0, Math.floor(video.currentTime || 0));
+    // 必须是绝对地址：原生侧要按同源校验，相对路径拿不到 host 会被拒
+    return location.origin + '/player.html?mini=1&t=' + at + '&id=' + encodeURIComponent(itemId);
+  }
+
+  // 等用户从系统设置授权回来：轮询权限，一授权就自动开小窗
+  let permTimer = null;
+  function waitOverlayPermission() {
+    clearInterval(permTimer);
+    let tries = 0;
+    permTimer = setInterval(() => {
+      tries += 1;
+      let ok = false;
+      try { ok = !!(bridge && bridge.hasOverlayPermission && bridge.hasOverlayPermission()); } catch { ok = false; }
+      if (ok) {
+        clearInterval(permTimer);
+        permTimer = null;
+        openOverlayNow();
+      } else if (tries > 120) {          // 约 2 分钟没授权就放弃轮询
+        clearInterval(permTimer);
+        permTimer = null;
+      }
+    }, 1000);
+  }
+
+  function openOverlayNow() {
+    if (!bridge || typeof bridge.openOverlayMini !== 'function') return false;
+    let state = '';
+    try { state = String(bridge.openOverlayMini(overlayMiniUrl()) || ''); } catch { state = ''; }
+    if (state === 'ok') { goBack(); return true; }   // 小窗真的开出来了，才收掉大屏弹层
+    if (state === 'needpermission') {
+      // 没授权：保留弹层继续播，跳系统设置，授权回来后自动开小窗
+      try { bridge.requestOverlayPermission(); } catch { /* ignore */ }
+      showLoading(T.overlayPerm || '请允许「显示在其他应用上层」，授权后自动开小窗');
+      setTimeout(() => { if (!mini) hideLoading(); }, 6000);
+      waitOverlayPermission();
+      return false;
+    }
+    return false;   // fail 等：什么都不做，留在原地，不把弹层弄消失
   }
 
   async function enterMini() {
-    // 安卓：交给原生开全局悬浮窗（需悬浮窗权限），主弹层随之关闭，播放交给悬浮窗
+    // 安卓：交给原生开全局悬浮窗（需悬浮窗权限），成功后才收掉主弹层
     if (bridge && typeof bridge.openOverlayMini === 'function') {
-      try { bridge.openOverlayMini(overlayMiniUrl()); } catch { /* ignore */ }
-      goBack();
+      openOverlayNow();
       return;
     }
     // 桌面浏览器：优先原生画中画，退而求其次页面内小窗
@@ -526,7 +584,13 @@
   $('pc-back').addEventListener('click', () => { exitFullscreen(); goBack(); });
   $('pc-pip').addEventListener('click', () => { enterMini(); });
   $('pm-expand').addEventListener('click', () => {
-    if (isOverlayMini) { if (miniBridge && miniBridge.restoreOverlayMini) miniBridge.restoreOverlayMini(); return; }
+    if (isOverlayMini) {
+      // 回大屏时把当前进度带回去，主弹层从同一位置接着播
+      if (miniBridge && miniBridge.restoreOverlayMini) {
+        miniBridge.restoreOverlayMini(String(Math.max(0, Math.floor(video.currentTime || 0))));
+      }
+      return;
+    }
     exitMini();
   });
   $('pm-close').addEventListener('click', () => {
@@ -611,12 +675,21 @@
   async function start() {
     if (!itemId) { showError(T.noId); return; }
     showLoading(T.connecting);
+    // 真连不上 Steam 时不要让加载圈转到天荒地老：给个进度提示 + 到时超时收尾
+    const slowTimer = setTimeout(() => {
+      try { $('p-loading-text').textContent = T.slow; } catch { /* ignore */ }
+    }, 6000);
     try {
-      await loadMeta();
+      await withTimeout(loadMeta(), META_TIMEOUT_MS);
     } catch (e) {
-      showError(e.needLogin ? T.needLogin : e.message, e.needLogin);
+      clearTimeout(slowTimer);
+      const msg = e && e.timeout
+        ? (T.network || e.message)
+        : (e.needLogin ? T.needLogin : e.message);
+      showError(msg, e && e.needLogin);
       return;
     }
+    clearTimeout(slowTimer);
     hideLoading();
     setStatus(T.ready);
     applyVolume();
@@ -628,8 +701,19 @@
     started = true;
     startPolling();
     syncTime();
+    // 全局小窗 / 恢复大屏：带着起始位置继续播（进度继承）
+    if (resumeAt > 0) {
+      const seek = () => {
+        try {
+          const dur = video.duration || 0;
+          video.currentTime = dur ? Math.min(resumeAt, Math.max(0, dur - 0.4)) : resumeAt;
+        } catch { /* ignore */ }
+      };
+      if (video.readyState >= 1) seek();
+      else video.addEventListener('loadedmetadata', seek, { once: true });
+    }
     // 全局小窗：打开就自动播，不用再点一下
-    if (isOverlayMini) video.play().catch(() => { /* ignore */ });
+    if (isOverlayMini || resumeAt > 0) video.play().catch(() => { /* ignore */ });
   }
 
   // 全局小窗（原生悬浮窗）：只留精简控制，视频占满小窗
