@@ -67,6 +67,7 @@ public class PlayerActivity extends Activity {
     private PlayerView view;
     private FrameLayout root;
     private TextView pipBtn;
+    private TextView hud;
 
     private DefaultTrackSelector trackSelector;
     private GestureDetector gestures;
@@ -163,8 +164,15 @@ public class PlayerActivity extends Activity {
         applyGestures();
     }
 
-    // ---------------- 手势（和网页版播放器对齐） ----------------
-    // 单击：显隐控件；双击左/右：±10 秒；长按：3× 倍速；横向滑动左边调亮度、右边调音量。
+    // ---------------- 手势（经典播放器那一套） ----------------
+    // 单击：唤出 / 隐藏控件（PlayerView 官方控件自带这个行为，这里不抢事件）；
+    // 双击左/右半屏：后退 / 快进 10 秒；
+    // 上下滑动：左半屏调亮度、右半屏调音量，上滑变大、下滑变小；
+    // 长按：3× 倍速，松手恢复。
+    //
+    // 方向跟随视频：所有判定都用「当前 view 的宽高 + 触摸点在该 view 内的坐标」，
+    // Activity 会按视频比例转横/竖，view 跟着窗口一起转，
+    // 所以横屏时左右半屏、上下滑动仍然是眼睛看到的左右和上下，不会错位。
 
     private void applyGestures() {
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -175,18 +183,17 @@ public class PlayerActivity extends Activity {
             @Override
             public boolean onDown(MotionEvent e) { return true; }
 
-            // 单击显隐控件交给 PlayerView 自己处理（它本来就会），这里不再抢。
             @Override
             public boolean onDoubleTap(MotionEvent e) {
                 if (player == null) return false;
                 long pos = player.getCurrentPosition();
                 long dur = player.getDuration();
+                // 半屏判定看当前 view 宽度：横屏时 view 宽 = 屏幕长边，切的是「左一半 / 右一半」
                 long delta = e.getX() < view.getWidth() / 2f ? -SEEK_STEP_MS : SEEK_STEP_MS;
                 long target = Math.max(0, pos + delta);
                 if (dur > 0) target = Math.min(target, dur);
                 player.seekTo(target);
-                Toast.makeText(PlayerActivity.this,
-                        delta > 0 ? "快进 10 秒" : "后退 10 秒", Toast.LENGTH_SHORT).show();
+                showHud(delta > 0 ? "快进 10 秒" : "后退 10 秒");
                 return false;
             }
 
@@ -194,19 +201,33 @@ public class PlayerActivity extends Activity {
             public void onLongPress(MotionEvent e) {
                 if (player == null) return;
                 player.setPlaybackSpeed(LONG_PRESS_SPEED);
-                Toast.makeText(PlayerActivity.this, "3× 倍速播放", Toast.LENGTH_SHORT).show();
+                showHud("3× 倍速");
             }
 
             @Override
             public boolean onScroll(MotionEvent down, MotionEvent cur, float dx, float dy) {
                 if (down == null || cur == null) return false;
-                // 只认横向滑动，且要够长，避免和进度条拖动抢
                 float dxTotal = cur.getX() - down.getX();
-                if (Math.abs(dxTotal) < dp(16)) return false;
+                float dyTotal = cur.getY() - down.getY();
+                // 只认纵向滑动：横向留给进度条，且要够长才生效
+                if (Math.abs(dyTotal) < dp(24)) return false;
+                if (Math.abs(dyTotal) < Math.abs(dxTotal)) return false;
+                // 半屏按当前 view 宽度算（竖屏窄、横屏宽，跟着视频方向走）
                 boolean leftSide = down.getX() < view.getWidth() / 2f;
-                float ratio = dxTotal / Math.max(1f, view.getWidth());
-                if (leftSide) adjustBrightness(ratio);
-                else adjustVolume(ratio);
+                float ratio = -dyTotal / Math.max(1f, view.getHeight());   // 上滑为正
+                if (leftSide) {
+                    float v = Math.max(0.05f, Math.min(1f, dragBrightness + ratio));
+                    applyBrightness(v);
+                    showHud("亮度 " + Math.round(v * 100) + "%");
+                } else {
+                    AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    if (audio != null) {
+                        int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                        int v = Math.max(0, Math.min(max, Math.round(dragVolume + ratio * max)));
+                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0);
+                        showHud("音量 " + Math.round(v * 100f / Math.max(1, max)) + "%");
+                    }
+                }
                 return false;
             }
         });
@@ -215,7 +236,7 @@ public class PlayerActivity extends Activity {
         // 否则 PlayerView 自己的控件（播放键、进度条、倍速）一个都点不动。
         view.setOnTouchListener((v, ev) -> {
             if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-                // 记录按下瞬间的亮度和音量，滑动时按「位移比例」在这个基准上加减，
+                // 记录按下瞬间的亮度和音量，滑动时在这个基准上按位移比例加减，
                 // 不能用每帧的累计值反复叠加，否则手指一动直接冲到最大/最小。
                 try { dragBrightness = getWindow().getAttributes().screenBrightness; } catch (Throwable ignore) { }
                 if (dragBrightness < 0f) dragBrightness = 1f;
@@ -235,29 +256,56 @@ public class PlayerActivity extends Activity {
                         getWindow().setAttributes(attrs);
                     }
                 } catch (Throwable ignore) { /* ignore */ }
+                hideHudSoon();
             }
             return false;
         });
     }
 
-    private void adjustBrightness(float ratio) {
+    private void applyBrightness(float v) {
         try {
             WindowManager.LayoutParams attrs = getWindow().getAttributes();
-            float next = Math.max(0.05f, Math.min(1f, dragBrightness + ratio));
-            attrs.screenBrightness = next;
+            attrs.screenBrightness = Math.max(0.05f, Math.min(1f, v));
             getWindow().setAttributes(attrs);
         } catch (Throwable ignore) { /* ignore */ }
     }
 
-    private void adjustVolume(float ratio) {
-        try {
-            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-            if (am == null) return;
-            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-            int next = Math.round(dragVolume + ratio * max);
-            next = Math.max(0, Math.min(max, next));
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
-        } catch (Throwable ignore) { /* ignore */ }
+    /** 手势反馈：屏幕中间一个小胶囊，显示「亮度 60%」「音量 40%」「快进 10 秒」 */
+    private void showHud(String text) {
+        if (root == null) return;
+        if (hud == null) {
+            hud = new TextView(this);
+            hud.setTextColor(Color.WHITE);
+            hud.setTextSize(14);
+            hud.setGravity(Gravity.CENTER);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xCC1B1B1B);
+            bg.setCornerRadius(dp(12));
+            hud.setBackground(bg);
+            hud.setPadding(dp(16), dp(9), dp(16), dp(9));
+            // 不参与点击，避免挡住画面上的触摸
+            hud.setClickable(false);
+            hud.setFocusable(false);
+            hud.setEnabled(false);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.CENTER;
+            root.addView(hud, lp);
+        }
+        hud.setText(text);
+        hud.setVisibility(View.VISIBLE);
+        hud.bringToFront();
+        handler.removeCallbacks(hudHide);
+        handler.postDelayed(hudHide, 700);
+    }
+
+    private final Runnable hudHide = () -> {
+        if (hud != null) hud.setVisibility(View.GONE);
+    };
+
+    private void hideHudSoon() {
+        handler.removeCallbacks(hudHide);
+        handler.postDelayed(hudHide, 700);
     }
 
     // ---------------- 画中画 ----------------
