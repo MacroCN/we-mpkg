@@ -55,7 +55,18 @@
   const video = $('p-video');
   const stage = $('stage');
   const touch = $('p-touch');
-  const bridge = window.Android || null;
+  // 原生桥：独立页面挂在 window.Android；作为主页 iframe 弹层时，走同源父页的 window.Android
+  const bridge = (function () {
+    if (window.Android) return window.Android;
+    try {
+      if (window.parent && window.parent !== window && window.parent.Android) return window.parent.Android;
+    } catch (e) { /* 跨域访问父窗口会被拦，忽略 */ }
+    return null;
+  })();
+  // 全局小窗（原生悬浮窗）里的精简桥；普通页面 / iframe 里是 null
+  const miniBridge = window.Mini || null;
+  // 本次以「全局小窗」身份打开（原生悬浮窗加载 /player.html?mini=1）
+  const isOverlayMini = qs.get('mini') === '1';
 
   let meta = null;
   let pollTimer = null;
@@ -125,7 +136,7 @@
   }
 
   function setStatus(text) {
-    $('p-status').textContent = text;
+    // 纯播放器不再显示状态文字，缓存进度由底部细线进度条表达
   }
 
   function updateMeter() {
@@ -133,12 +144,8 @@
     const total = Number(meta.size) || 0;
     const got = Math.min(Number(meta.bytes) || 0, total);
     const pct = total ? Math.round((got / total) * 100) : 0;
-    $('p-bar').style.width = pct + '%';
-    $('p-sub').textContent = `${fmt(total)}${meta.complete
-      ? ' · ' + (ZH ? '已缓存' : 'cached')
-      : (meta.caching ? ' · ' + T.caching : '')}`;
-    if (meta.complete) setStatus(T.cached(fmt(total)));
-    else setStatus(T.downloading(fmt(got), fmt(total), pct));
+    const bar = $('p-bar');
+    if (bar) bar.style.width = pct + '%';
   }
 
   async function loadMeta() {
@@ -151,8 +158,8 @@
     }
     meta = data;
     const title = data.title || (ZH ? '壁纸 ' + itemId : 'Wallpaper ' + itemId);
-    $('p-title').textContent = title;
-    $('pc-title').textContent = title;
+    const pt = $('pc-title');
+    if (pt) pt.textContent = title;
     updateMeter();
     return data;
   }
@@ -362,7 +369,18 @@
     return !!(document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function' && !bridge);
   }
 
+  function overlayMiniUrl() {
+    return '/player.html?mini=1&id=' + encodeURIComponent(itemId);
+  }
+
   async function enterMini() {
+    // 安卓：交给原生开全局悬浮窗（需悬浮窗权限），主弹层随之关闭，播放交给悬浮窗
+    if (bridge && typeof bridge.openOverlayMini === 'function') {
+      try { bridge.openOverlayMini(overlayMiniUrl()); } catch { /* ignore */ }
+      goBack();
+      return;
+    }
+    // 桌面浏览器：优先原生画中画，退而求其次页面内小窗
     if (nativePipAvailable()) {
       try { await video.requestPictureInPicture(); return; } catch { /* 退回页面内小窗 */ }
     }
@@ -492,7 +510,7 @@
       g.tapTimer = setTimeout(() => {
         g.tapTimer = null;
         g.lastTap = 0;
-        // 单击：小窗里只切播放，其它模式切控件（控件出现即暂停）
+        // 单击：小窗里只切播放，其它模式切控件
         if (mini) toggleMiniPlay(); else toggleControls();
       }, DOUBLE_MS - 60);
     }
@@ -507,11 +525,15 @@
   $('pc-full').addEventListener('click', toggleFullscreen);
   $('pc-back').addEventListener('click', () => { exitFullscreen(); goBack(); });
   $('pc-pip').addEventListener('click', () => { enterMini(); });
-  $('pm-expand').addEventListener('click', () => { exitMini(); });
-  $('pm-close').addEventListener('click', () => { exitMini(); });
+  $('pm-expand').addEventListener('click', () => {
+    if (isOverlayMini) { if (miniBridge && miniBridge.restoreOverlayMini) miniBridge.restoreOverlayMini(); return; }
+    exitMini();
+  });
+  $('pm-close').addEventListener('click', () => {
+    if (isOverlayMini) { if (miniBridge && miniBridge.closeOverlayMini) miniBridge.closeOverlayMini(); return; }
+    exitMini();
+  });
   $('pc-speed').addEventListener('click', cycleSpeed);
-
-  const seek = $('pc-seek');
   seek.addEventListener('pointerdown', () => { seekDragging = true; });
   seek.addEventListener('input', () => {
     const dur = video.duration || 0;
@@ -526,7 +548,6 @@
   });
   seek.addEventListener('pointerup', () => { seekDragging = false; });
 
-  $('back').addEventListener('click', goBack);
   $('p-retry').addEventListener('click', () => {
     started = false;
     video.removeAttribute('src');
@@ -576,6 +597,13 @@
     exitFullscreen();
     exitMini();
     try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
+    // 弹层模式：通知父页关掉弹层；独立打开时退回上一页
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'player:close' }, '*');
+        return;
+      }
+    } catch { /* ignore */ }
     if (history.length > 1) history.back();
     else location.href = '/';
   }
@@ -600,6 +628,16 @@
     started = true;
     startPolling();
     syncTime();
+    // 全局小窗：打开就自动播，不用再点一下
+    if (isOverlayMini) video.play().catch(() => { /* ignore */ });
+  }
+
+  // 全局小窗（原生悬浮窗）：只留精简控制，视频占满小窗
+  if (isOverlayMini) {
+    mini = true;
+    document.body.classList.add('is-overlay-mini');
+    $('p-ctrl').classList.add('hidden');
+    $('pm-bar').classList.remove('hidden');
   }
 
   start();

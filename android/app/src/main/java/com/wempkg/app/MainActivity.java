@@ -59,6 +59,10 @@ public class MainActivity extends Activity {
     private int sentBottomDp = -1;
     /** 启动页（原生 View）原始 padding，insets 时在它基础上叠加 */
     private int setupPadLeft, setupPadTop, setupPadRight, setupPadBottom;
+    /** 播放器全局小窗：悬浮窗里的小 WebView（其它应用之上也能看） */
+    private WebView miniWeb;
+    private android.view.WindowManager overlayWm;
+    private android.view.WindowManager.LayoutParams miniLp;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -438,6 +442,39 @@ public class MainActivity extends Activity {
                         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     }
                 });
+            }
+
+            /** 是否已授予悬浮窗权限（播放器小窗需要，其它应用之上也能显示） */
+            @android.webkit.JavascriptInterface
+            public boolean hasOverlayPermission() {
+                return hasOverlayPermissionInternal();
+            }
+
+            /** 没有悬浮窗权限时跳系统设置，用户授权后再回来点小窗 */
+            @android.webkit.JavascriptInterface
+            public void requestOverlayPermission() {
+                if (!canUseBridge()) return;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { ensureOverlayPermission(); }
+                });
+            }
+
+            /** 打开全局小窗（悬浮窗内的小播放器，URL 由网页构造为本地 /player.html?mini=1…） */
+            @android.webkit.JavascriptInterface
+            public void openOverlayMini(final String url) {
+                if (!canUseBridge()) return;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (!hasOverlayPermissionInternal()) { ensureOverlayPermission(); return; }
+                        doOpenOverlayMini(url);
+                    }
+                });
+            }
+
+            /** 关掉全局小窗（不恢复大屏，纯关闭） */
+            @android.webkit.JavascriptInterface
+            public void closeOverlayMini() {
+                closeOverlayMiniInternal();
             }
         }, "Android");
 
@@ -1101,8 +1138,116 @@ public class MainActivity extends Activity {
         NodeRunner.shutdownAndExit(getApplicationContext(), PORT);
     }
 
+    /** 悬浮窗权限是否已授予（API 23 之前默认有） */
+    private boolean hasOverlayPermissionInternal() {
+        if (android.os.Build.VERSION.SDK_INT >= 23) return Settings.canDrawOverlays(this);
+        return true;
+    }
+
+    /** 跳系统「显示在其他应用上层」设置，让用户给悬浮窗权限 */
+    private void ensureOverlayPermission() {
+        if (hasOverlayPermissionInternal()) return;
+        try {
+            Intent it = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(it);
+        } catch (Exception e) {
+            status("✘ 打不开悬浮窗权限设置: " + e.getMessage());
+        }
+    }
+
+    /** 创建全局小窗：一个悬浮在右下角的小 WebView，加载本地 /player.html?mini=1 */
+    private void doOpenOverlayMini(final String url) {
+        if (miniWeb != null) closeOverlayMiniInternal();
+        if (url == null || url.trim().isEmpty()) return;
+        if (!isSameOrigin(Uri.parse(url), trustedOrigin)) {
+            status("✘ 小窗地址不在可信源内");
+            return;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0) density = 1f;
+        int w = Math.round(160 * density);
+        int h = Math.round(90 * density);
+
+        final WebView wv = new WebView(this);
+        WebSettings s = wv.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        wv.setBackgroundColor(0xFF000000);
+
+        wv.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                return handleNavigation(req.getUrl());
+            }
+            @Override @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView v, String u) {
+                return handleNavigation(Uri.parse(u));
+            }
+        });
+
+        // 小窗内的精简控制：恢复大屏 / 关闭（小窗只加载本地受控页面，不做额外来源校验）
+        wv.addJavascriptInterface(new Object() {
+            @android.webkit.JavascriptInterface
+            public void restoreOverlayMini() { restoreOverlayMiniInternal(); }
+            @android.webkit.JavascriptInterface
+            public void closeOverlayMini() { closeOverlayMiniInternal(); }
+        }, "Mini");
+
+        int type = android.os.Build.VERSION.SDK_INT >= 26
+                ? android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : android.view.WindowManager.LayoutParams.TYPE_PHONE;
+        android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(
+                w, h, type,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        lp.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.END;
+        lp.x = Math.round(12 * density);
+        lp.y = Math.round(12 * density);
+
+        overlayWm = (android.view.WindowManager) getSystemService(WINDOW_SERVICE);
+        try {
+            overlayWm.addView(wv, lp);
+        } catch (Exception e) {
+            wv.destroy();
+            status("✘ 悬浮窗创建失败: " + e.getMessage());
+            return;
+        }
+        miniWeb = wv;
+        miniLp = lp;
+        wv.loadUrl(url);
+    }
+
+    /** 关掉全局小窗（纯关闭，不回大屏） */
+    private void closeOverlayMiniInternal() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (miniWeb == null) return;
+                try { if (overlayWm != null) overlayWm.removeView(miniWeb); } catch (Exception ignore) { }
+                miniWeb.destroy();
+                miniWeb = null;
+            }
+        });
+    }
+
+    /** 小窗里的「恢复」：关悬浮窗，让主页重新打开播放弹层 */
+    private void restoreOverlayMiniInternal() {
+        closeOverlayMiniInternal();
+        if (web != null) {
+            web.evaluateJavascript(
+                "window.WE_PLAYER && window.WE_PLAYER.restoreFromOverlay && window.WE_PLAYER.restoreFromOverlay()",
+                null);
+        }
+    }
+
     @Override
     protected void onDestroy() {
+        // 退出时回收全局小窗（悬浮窗里的 WebView 不销毁会泄漏）
+        if (miniWeb != null) {
+            try { if (overlayWm != null) overlayWm.removeView(miniWeb); } catch (Exception ignore) { }
+            miniWeb.destroy();
+            miniWeb = null;
+        }
         // 只有用户明确点「退出」才把 Node 带走；
         // 返回键/退到后台/系统回收都保留进程，下载与打包继续跑
         if (quitRequested && isFinishing()) {

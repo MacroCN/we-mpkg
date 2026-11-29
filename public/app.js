@@ -1148,7 +1148,7 @@ function openDetail(id, seed) {
   const playBtn = $('d-play');
   if (playBtn) {
     playBtn.href = `/player.html?id=${encodeURIComponent(id)}`;
-    playBtn.onclick = (ev) => { ev.preventDefault(); location.href = playBtn.href; };
+    playBtn.onclick = (ev) => { ev.preventDefault(); openPlayer(id); };
     playBtn.classList.toggle('hidden', typeOf(seed).key !== 'typeVideo');
   }
   $('d-title').textContent = seed.title || id;
@@ -1190,8 +1190,45 @@ function closeDetail() {
   state.currentJob = null;
 }
 
-/** 安卓返回键：先关抽屉/弹窗，返回 true 表示已在页面内消费掉这次返回 */
+// ---------- 在线播放弹层 ----------
+// 播放器是主页里的一个 iframe 悬浮层，不整页跳转，返回时只关层、主页和详情抽屉状态都不丢
+function openPlayer(id) {
+  const overlay = $('playerOverlay');
+  const frame = $('playerFrame');
+  if (!overlay || !frame) {
+    location.href = '/player.html?id=' + encodeURIComponent(id);
+    return;
+  }
+  frame.src = '/player.html?id=' + encodeURIComponent(id);
+  overlay.classList.remove('hidden');
+}
+
+function closePlayer() {
+  const overlay = $('playerOverlay');
+  const frame = $('playerFrame');
+  if (!overlay) return;
+  overlay.classList.add('hidden');
+  if (frame) frame.src = 'about:blank';   // 释放播放器，停止边下边播
+}
+
+window.addEventListener('message', (ev) => {
+  if (ev.data && ev.data.type === 'player:close') closePlayer();
+});
+
+// 原生全局小窗点「恢复」时回调：重新打开当前壁纸的播放弹层（悬浮窗由原生关掉）
+window.WE_PLAYER = {
+  restoreFromOverlay() {
+    if (state.current) openPlayer(state.current.id);
+  },
+};
+
+/** 安卓返回键：先关弹层/抽屉/设置，返回 true 表示已在页面内消费掉这次返回 */
 window.__androidBack = function () {
+  const playerOverlay = $('playerOverlay');
+  if (playerOverlay && !playerOverlay.classList.contains('hidden')) {
+    closePlayer();
+    return true;
+  }
   const modal = $('modal');
   if (modal && !modal.classList.contains('hidden')) {
     closeSettings();

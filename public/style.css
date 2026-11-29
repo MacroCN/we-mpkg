@@ -1090,26 +1090,29 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
 .radio-row:active { border-color: var(--accent); }
 .radio-row input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 
-/* ---------- 视频壁纸独立播放页 ---------- */
-.player-page { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
-.player-bar {
-  position: sticky; top: 0; z-index: 5;
-  display: flex; align-items: center; gap: 4px;
-  padding: 2px 10px 2px 2px; padding-top: calc(2px + var(--sat, 0px));
-  background: var(--bg-2); border-bottom: 1px solid var(--line);
-}
-.player-bar .icon { width: 40px; height: 40px; font-size: 18px; flex: 0 0 auto; }
-/* 标题与「大小 · 缓存状态」压在同一行，避免两行把顶栏撑高留白 */
-.player-head { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 8px; }
-.player-head h1 { margin: 0; flex: 0 1 auto; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.player-sub { margin: 0; flex: 0 1 auto; max-width: 48%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--dim); }
-/* 播放页是满幅的，要把列表页给 main 的左右留白清掉，否则画面两侧会有一圈白边 */
-.player-main { flex: 1; display: flex; flex-direction: column; width: 100%; padding: 0; overflow-x: hidden; }
-.player-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 62vh; overflow: hidden; background: var(--video-bg); }
-/* 竖屏视频（手机壁纸常见）：换成竖向舞台，让画面尽量占满屏而不是缩成一条 */
-.player-stage.is-portrait { aspect-ratio: 9 / 16; max-height: 68vh; }
+/* ---------- 视频壁纸播放器（弹层 / 悬浮窗内嵌，透明底只显示播放器） ---------- */
+.player-page { margin: 0; min-height: 100vh; height: 100%; background: transparent; color: var(--text); display: flex; flex-direction: column; }
+/* 播放器垂直居中，只显示视频本体 + 底部一条细缓存进度条 */
+.player-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 0; overflow: hidden; }
+.player-stage { position: relative; width: 100%; flex: 0 0 auto; aspect-ratio: 16 / 9; max-height: 78vh; overflow: hidden; background: var(--video-bg); }
+/* 竖屏视频（手机壁纸常见）：按高度定宽，竖着居中占满 */
+.player-stage.is-portrait { aspect-ratio: 9 / 16; width: auto; height: min(82vh, 100%); max-height: none; }
 .player-stage video { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--video-bg); }
 .player-stage video.dim { visibility: hidden; }
+/* 缓存进度：播放器下方一条 3px 细线，只显示颜色条、不带文字 */
+.player-buffer { flex: 0 0 auto; width: 100%; height: 3px; background: var(--bg-3); overflow: hidden; }
+.player-buffer-fill { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.3s ease; }
+/* 主页上的播放弹层：半透明遮罩 + 全屏 iframe，透明底播放器浮在主页上 */
+.player-dialog { position: fixed; inset: 0; z-index: 80; background: var(--pc-scrim); }
+.player-dialog.hidden { display: none; }
+.player-frame { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+/* 全局小窗（原生悬浮窗）：视频占满小窗，隐藏缓存条，精简控件更小 */
+.player-page.is-overlay-mini .player-main { gap: 0; }
+.player-page.is-overlay-mini .player-stage,
+.player-page.is-overlay-mini .player-stage.is-portrait { width: 100%; height: 100%; aspect-ratio: auto; max-height: none; }
+.player-page.is-overlay-mini .player-buffer { display: none; }
+.player-page.is-overlay-mini .pm-bar { left: 3px; right: 3px; bottom: 3px; gap: 3px; }
+.player-page.is-overlay-mini .pm-bar .pc-btn { min-width: 32px; min-height: 32px; padding: 0 4px; font-size: 13px; border-radius: 8px; }
 .player-overlay {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 14px; padding: 24px;
@@ -1124,11 +1127,6 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
   margin: 0 auto;
 }
 @keyframes player-spin { to { transform: rotate(360deg); } }
-.player-info { padding: 12px 14px; padding-bottom: calc(12px + var(--sab, 0px)); max-width: 100%; overflow-x: hidden; }
-.player-meter { height: 4px; border-radius: 2px; background: var(--bg-3); overflow: hidden; }
-.player-meter-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.3s ease; }
-.player-status { margin-top: 8px; font-size: 12px; color: var(--dim); }
-.player-hint { margin-top: 8px; font-size: 11px; line-height: 1.55; color: var(--dim); }
 
 /* 小窗模式下占位，避免主内容因为 stage 脱离文档流而跳一下 */
 .player-stage-ghost { width: 100%; aspect-ratio: 16 / 9; max-height: 62vh; }

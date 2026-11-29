@@ -2678,6 +2678,21 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(css.includes('env(safe-area-inset-left)'), '横屏控件要避开刘海/手势边缘');
       assert.ok(java.includes('public void setImmersive(') && java.includes('public void setOrientation(')
         && java.includes('public void keepScreenOn('), 'MainActivity 要提供沉浸式 / 方向 / 常亮三个桥');
+
+      // 2.5.9：① 全局悬浮窗（申请权限 + 原生小窗）② 弹层化（返回不刷新主页）③ 纯播放器（细进度条无文字）
+      assert.ok(js.includes('openOverlayMini') && js.includes('isOverlayMini') && js.includes('window.Mini'),
+        '小窗要交给原生全局悬浮窗，走 Mini 精简桥');
+      assert.ok(java.includes('doOpenOverlayMini') && java.includes('hasOverlayPermission')
+        && java.includes('TYPE_APPLICATION_OVERLAY'), '原生要能申请悬浮窗权限并开全局小窗');
+      assert.ok(css.includes('.is-overlay-mini') && css.includes('.player-buffer') && css.includes('.player-dialog'),
+        '纯播放器弹层要有细进度条，悬浮窗铺满小窗');
+      const manifest = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main',
+        'AndroidManifest.xml'), 'utf8');
+      assert.ok(manifest.includes('SYSTEM_ALERT_WINDOW'), 'Manifest 要声明悬浮窗权限');
+      const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+      assert.ok(appSrc.includes('openPlayer') && appSrc.includes("type === 'player:close'")
+        && appSrc.includes('restoreFromOverlay'), '播放器以主页弹层打开，返回只关层，悬浮窗可恢复');
+      assert.ok(!html.includes('player-bar') && html.includes('player-buffer'), '播放器页不再有顶栏/信息区，只留底部细进度条');
     });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });
