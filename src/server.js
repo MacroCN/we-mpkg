@@ -523,7 +523,7 @@ const server = http.createServer(async (req, res) => {
       try { id = guard.assertItemId(u.searchParams.get('id')); } catch (e) { return json(res, 400, { error: e.message }); }
       try {
         const h = await hub();
-        const r = await dlhub.hubJson(h.port, 'GET', `/api/hub/play/meta?id=${encodeURIComponent(id)}`, undefined, 50000);
+        const r = await dlhub.hubJson(h.port, 'GET', `/api/hub/play/meta?id=${encodeURIComponent(id)}`, undefined, 70000);
         return json(res, r.status, r.body);
       } catch (e) {
         return json(res, 502, { error: `下载中心不可用：${e.message}` });

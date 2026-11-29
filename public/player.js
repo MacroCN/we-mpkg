@@ -69,12 +69,13 @@
   })();
   // 全局小窗（原生悬浮窗）里的精简桥；普通页面 / iframe 里是 null
   const miniBridge = window.Mini || null;
-  // 本次以「全局小窗」身份打开（原生悬浮窗加载 /player.html?mini=1）
-  const isOverlayMini = qs.get('mini') === '1';
+  // 本次以「全局小窗」身份打开（原生悬浮窗加载 /player.html?mini=1）；
+  // 再拿 Mini 桥兜底：原生悬浮窗一定会注入 Mini，双重判断避免 mini 参数被吞导致控件不显示
+  const isOverlayMini = qs.get('mini') === '1' || !!window.Mini;
   // 从大屏切小窗 / 从小窗回大屏时带的播放位置（秒），0 表示从头播
   const resumeAt = Math.max(0, Math.floor(Number(qs.get('t')) || 0));
   // 拉 meta 的最长等待：超过就按「连不上 Steam」处理，别让加载圈无限转
-  const META_TIMEOUT_MS = 52000;
+  const META_TIMEOUT_MS = 70000;
 
   /** 给任意 promise 套一个超时，超时抛带 timeout 标记的错误 */
   function withTimeout(p, ms) {
@@ -728,6 +729,37 @@
     const big = $('p-ctrl');
     if (big) big.style.display = 'none';
     $('pm-bar').classList.remove('hidden');
+    // 整个小窗都能拖：在视频区（touch 层）滑动 -> 原生 Mini.moveBy 移动悬浮窗。
+    // 底部三个按钮在 touch 层之上（z 更高），点击不会被拖拽吃掉，也不会误触发移动。
+    if (miniBridge && typeof miniBridge.moveBy === 'function') {
+      let dragging = false, lastX = 0, lastY = 0;
+      const dragLayer = touch;
+      if (dragLayer) {
+        dragLayer.addEventListener('touchstart', (e) => {
+          if (e.touches.length !== 1) return;
+          dragging = true;
+          lastX = e.touches[0].clientX;
+          lastY = e.touches[0].clientY;
+        }, { passive: true });
+        dragLayer.addEventListener('touchmove', (e) => {
+          if (!dragging || e.touches.length !== 1) return;
+          // 传「相对视口的位移比例」，原生按窗口物理宽高换算，避开 viewport 缩放的 px 换算误差
+          const dx = (e.touches[0].clientX - lastX) / (window.innerWidth || 1);
+          const dy = (e.touches[0].clientY - lastY) / (window.innerHeight || 1);
+          lastX = e.touches[0].clientX;
+          lastY = e.touches[0].clientY;
+          if (Math.abs(dx) < 0.0005 && Math.abs(dy) < 0.0005) return;
+          try { miniBridge.moveBy(dx, dy); } catch (err) { /* ignore */ }
+        }, { passive: true });
+        const endDrag = () => {
+          if (!dragging) return;
+          dragging = false;
+          try { if (typeof miniBridge.commitDrag === 'function') miniBridge.commitDrag(); } catch (err) { /* ignore */ }
+        };
+        dragLayer.addEventListener('touchend', endDrag);
+        dragLayer.addEventListener('touchcancel', endDrag);
+      }
+    }
   }
 
   start();

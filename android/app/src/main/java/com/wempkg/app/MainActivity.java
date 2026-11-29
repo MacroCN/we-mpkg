@@ -1186,15 +1186,20 @@ public class MainActivity extends Activity {
         }
         float density = getResources().getDisplayMetrics().density;
         if (density <= 0) density = 1f;
-        final int w = Math.round(200 * density);
-        final int h = Math.round(180 * density);
-        final int barH = Math.round(28 * density);   // 顶部拖拽条：小窗已禁用手势，视频区不抢触控，这条专门用来拖
+        // 小窗就贴视频 16:9 比例，不再多一圈黑边，也不留顶部拖拽条（拖拽改网页侧整体拖）
+        final int w = Math.round(220 * density);
+        final int h = Math.round(124 * density);
 
         final WebView wv = new WebView(this);
         WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        // 悬浮窗 WebView 只有 220×124dp，但 viewport 的 width=device-width 会按「屏幕宽」布局，
+        // 底部按钮条就被挤到窗口视野外（视频在左上角能看到、控件却看不见的根因）。
+        // 开 useWideViewPort + overview，让内容按窗口宽度缩放填满，控件回到窗口内。
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
         wv.setBackgroundColor(0xFF000000);
 
         wv.setWebViewClient(new WebViewClient() {
@@ -1207,7 +1212,8 @@ public class MainActivity extends Activity {
             }
         });
 
-        // 小窗内的精简控制：恢复大屏（带播放位置） / 关闭（小窗只加载本地受控页面，不做额外来源校验）
+        // 小窗内的精简控制：恢复大屏（带播放位置） / 关闭 / 整体拖拽（小窗只加载本地受控页面，不做额外来源校验）
+        // 拖拽走网页侧（整个小窗都能拖，按钮区除外）：网页传相对视口的位移比例，这里按窗口物理宽高换算移动
         wv.addJavascriptInterface(new Object() {
             @android.webkit.JavascriptInterface
             public void restoreOverlayMini(String pos) {
@@ -1217,6 +1223,29 @@ public class MainActivity extends Activity {
             }
             @android.webkit.JavascriptInterface
             public void closeOverlayMini() { closeOverlayMiniInternal(); }
+            @android.webkit.JavascriptInterface
+            public void moveBy(double dxRatio, double dyRatio) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (miniRoot == null || miniLp == null || overlayWm == null) return;
+                        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                        int maxX = Math.max(0, dm.widthPixels - miniLp.width);
+                        int maxY = Math.max(0, dm.heightPixels - miniLp.height);
+                        // 网页传「相对视口的位移比例」，这里按窗口物理宽高换算，天然避开 viewport 缩放带来的 px 换算误差
+                        miniLp.x = clamp(miniLp.x + Math.round((float) dxRatio * miniLp.width), 0, maxX);
+                        miniLp.y = clamp(miniLp.y + Math.round((float) dyRatio * miniLp.height), 0, maxY);
+                        try { overlayWm.updateViewLayout(miniRoot, miniLp); } catch (Exception ignore) { }
+                    }
+                });
+            }
+            @android.webkit.JavascriptInterface
+            public void commitDrag() {
+                try {
+                    getPreferences(MODE_PRIVATE).edit()
+                            .putInt("miniX", miniLp != null ? miniLp.x : 0)
+                            .putInt("miniY", miniLp != null ? miniLp.y : 0).apply();
+                } catch (Exception ignore) { }
+            }
         }, "Mini");
 
         final int type = android.os.Build.VERSION.SDK_INT >= 26
@@ -1237,52 +1266,13 @@ public class MainActivity extends Activity {
         lp.x = startX;
         lp.y = startY;
 
-        // 容器：上面一条半透明拖拽条 + 下面铺满的小播放器
+        // 容器：只有一个铺满的 WebView，视频占满、无拖拽条（拖拽由网页侧 touchmove 调 Mini.moveBy 完成）
         final android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
         android.widget.FrameLayout.LayoutParams wvLp = new android.widget.FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT);
-        wvLp.topMargin = barH;   // 给小窗顶部留出拖拽条，视频从条下面开始
         root.addView(wv, wvLp);
-        android.view.View bar = new android.view.View(this);
-        bar.setBackgroundColor(0x66FFFFFF);
-        android.widget.FrameLayout.LayoutParams barLp = new android.widget.FrameLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT, barH);
-        barLp.gravity = android.view.Gravity.TOP;
-        root.addView(bar, barLp);
-
-        // 拖拽：在拖拽条上滑动，实时 updateViewLayout；松手后把新位置记下来，下次沿用
-        final float[] down = new float[2];
-        final int[] origin = new int[2];
-        bar.setOnTouchListener(new android.view.View.OnTouchListener() {
-            @Override public boolean onTouch(android.view.View v, android.view.MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case android.view.MotionEvent.ACTION_DOWN:
-                        down[0] = e.getRawX();
-                        down[1] = e.getRawY();
-                        origin[0] = lp.x;
-                        origin[1] = lp.y;
-                        return true;
-                    case android.view.MotionEvent.ACTION_MOVE: {
-                        int nx = origin[0] + Math.round(e.getRawX() - down[0]);
-                        int ny = origin[1] + Math.round(e.getRawY() - down[1]);
-                        lp.x = clamp(nx, 0, Math.max(0, screenW - w));
-                        lp.y = clamp(ny, 0, Math.max(0, screenH - h));
-                        try { if (overlayWm != null) overlayWm.updateViewLayout(root, lp); } catch (Exception ignore) { }
-                        return true;
-                    }
-                    case android.view.MotionEvent.ACTION_UP:
-                    case android.view.MotionEvent.ACTION_CANCEL:
-                        try {
-                            getPreferences(MODE_PRIVATE).edit()
-                                    .putInt("miniX", lp.x).putInt("miniY", lp.y).apply();
-                        } catch (Exception ignore) { }
-                        return true;
-                }
-                return false;
-            }
-        });
 
         // 拖过的位置优先，其次回到默认右下角
         android.content.SharedPreferences sp = getPreferences(MODE_PRIVATE);

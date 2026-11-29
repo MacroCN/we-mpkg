@@ -43,14 +43,6 @@ function resetSharedClient() {
 }
 
 async function getSharedClient(onLog) {
-  // 手机频繁切网（Wi-Fi ↔ 5G ↔ VPN）时 socket 会静默半死：connected 已经 false 但对象还在，
-  // 继续拿它取数据就会一直挂住（播放页卡在「正在连接 Steam」就是这么来的）。这里先自检再复用。
-  if (sharedClient && sharedClient.connected === false) {
-    const dead = sharedClient;
-    sharedClient = null;
-    sharedClientPending = null;
-    try { dead.logOff(); } catch { /* ignore */ }
-  }
   if (sharedClient) return sharedClient;
   if (!sharedClientPending) {
     const steamjs = require('./steamjs');
