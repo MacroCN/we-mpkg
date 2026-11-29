@@ -1187,8 +1187,8 @@ public class MainActivity extends Activity {
         float density = getResources().getDisplayMetrics().density;
         if (density <= 0) density = 1f;
         final int w = Math.round(200 * density);
-        final int h = Math.round(112 * density);
-        final int barH = Math.round(20 * density);   // 顶部拖拽条：只有这条能拖，视频区域照常响应触控
+        final int h = Math.round(180 * density);
+        final int barH = Math.round(28 * density);   // 顶部拖拽条：小窗已禁用手势，视频区不抢触控，这条专门用来拖
 
         final WebView wv = new WebView(this);
         WebSettings s = wv.getSettings();
