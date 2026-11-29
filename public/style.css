@@ -1151,7 +1151,8 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
   background: linear-gradient(to bottom, var(--pc-scrim) 0, transparent 22%, transparent 70%, var(--pc-scrim) 100%);
 }
 .pc-top, .pc-bot { display: flex; align-items: center; gap: 0; padding: 4px 6px; }
-.pc-top { padding-top: calc(4px + var(--sat, 0px)); }
+/* 普通模式顶部不留状态栏安全区，控件贴着视频上缘；全屏后才给系统状态栏让位 */
+.pc-top { padding-top: 4px; }
 /* 普通模式下标题收起，小窗按钮仍然贴右 */
 .pc-top .pc-btn:last-child { margin-left: auto; }
 .pc-bot { padding-bottom: calc(4px + var(--sab, 0px)); }
@@ -1225,6 +1226,8 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
   padding-left: max(12px, env(safe-area-inset-left));
   padding-right: max(12px, env(safe-area-inset-right));
 }
+/* 全屏后顶部给系统状态栏让位（--sat 是安卓壳推下来的状态栏高度） */
+.player-stage.is-fs .pc-top { padding-top: calc(4px + var(--sat, 0px)); }
 html.is-fs { overflow: hidden; height: 100%; }
 html.is-fs body { overflow: hidden; height: 100%; }
 html.is-fs .player-bar, html.is-fs .player-info { display: none; }

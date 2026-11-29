@@ -6,7 +6,7 @@
  * 再把 <video> 指向 /api/play/video —— 后端按 HTTP Range 需求逐块从 Steam CDN 拉数据。
  *
  * 播放器自带一套控件，不用浏览器原生 controls：
- *   - 单击切换控件显示/隐藏，控件出现即暂停（用户要求）
+ *   - 单击切换控件显示/隐藏（不打断播放）
  *   - 双击左半屏后退 10s、右半屏前进 10s
  *   - 长按右侧 3× 倍速，松手恢复
  *   - 左侧上下滑调亮度（黑幕近似，网页改不了系统亮度），右侧上下滑调音量
@@ -192,9 +192,9 @@
     controlsOn = true;
     $('p-ctrl').classList.remove('hidden');
     stage.classList.add('is-ctrl');
-    // 用户要求：控件出现就暂停
-    if (!video.paused) video.pause();
+    // 控件出现不打断播放；暂停与否只由用户点播放键决定
     syncTime();
+    if (!video.paused) scheduleAutoHide();   // 播放中显示控件，过一会儿自动收起
   }
 
   function hideControls(resume) {
@@ -202,9 +202,7 @@
     $('p-ctrl').classList.add('hidden');
     stage.classList.remove('is-ctrl');
     clearTimeout(hideTimer);
-    if (resume !== false && video.paused && started && !mini) {
-      video.play().catch(() => { /* 自动播放被拦就等用户再点 */ });
-    }
+    // 控件隐藏也不改变播放状态：播放/暂停只由播放键和手势决定
   }
 
   function toggleControls() {

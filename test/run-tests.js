@@ -2670,8 +2670,8 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(js.includes('DOUBLE_MS') && js.includes("seekBy(g.side === 'L' ? -10 : 10)"), '双击左退右进 10s');
       assert.ok(js.includes('LONG_MS') && js.includes('video.playbackRate = 3'), '长按右侧 3× 倍速');
       assert.ok(js.includes("g.side === 'L' ? 'bright' : 'vol'"), '左侧调亮度、右侧调音量');
-      assert.ok(js.includes('function toggleControls') && /function showControls[\s\S]{0,220}video\.pause\(\)/.test(js),
-        '单击切控件，且控件出现就暂停');
+      assert.ok(js.includes('function toggleControls') && /function showControls[\s\S]{0,220}syncTime\(\)/.test(js),
+        '单击切控件，且控件出现不打断播放');
       assert.ok(/\.pc-btn\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/.test(css), '触控目标不小于 44×44');
       assert.ok(js.includes('enterMini') && html.includes('pm-bar') && html.includes('pm-expand'), '小窗/画中画要独立精简控件');
       assert.ok(css.includes('.player-stage.is-fs') && css.includes('.player-stage.is-mini'), '全屏与小窗各有一套布局');
