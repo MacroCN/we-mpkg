@@ -449,6 +449,33 @@ public class MainActivity extends Activity {
                 });
             }
 
+            /**
+             * 用原生播放页（Media3/ExoPlayer）打开视频。
+             * url 由网页拼成绝对地址（本地 127.0.0.1:3090 或远端主机都行），带 Range 取流还是服务端那套。
+             * 失败/不支持时网页自己退回网页播放器弹层，所以这里不用回状态。
+             */
+            @android.webkit.JavascriptInterface
+            public void openNativePlayer(String url, String at) {
+                if (!canUseBridge()) return;
+                if (url == null || url.trim().isEmpty()) return;
+                long t = 0;
+                try { t = (long) Double.parseDouble(String.valueOf(at).trim()); } catch (Exception ignore) { }
+                final String u = url.trim();
+                final long pos = Math.max(0, t);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Intent i = new Intent(MainActivity.this, PlayerActivity.class);
+                            i.putExtra("url", u);
+                            i.putExtra("t", pos);
+                            startActivity(i);
+                        } catch (Exception e) {
+                            status("✘ 打开原生播放器失败: " + e.getMessage());
+                        }
+                    }
+                });
+            }
+
             /** 播放期间别让屏幕自动熄灭 */
             @android.webkit.JavascriptInterface
             public void keepScreenOn(final boolean on) {

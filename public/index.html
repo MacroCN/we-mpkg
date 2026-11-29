@@ -26,8 +26,8 @@
   document.documentElement.setAttribute('data-theme-mode', mode);
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=2.5.17" />
-<link rel="stylesheet" href="/dlcenter.css?v=2.5.17" />
+<link rel="stylesheet" href="/style.css?v=2.5.18-beta.1" />
+<link rel="stylesheet" href="/dlcenter.css?v=2.5.18-beta.1" />
 </head>
 <body>
 
@@ -276,6 +276,12 @@
           <label class="radio-row"><input type="radio" name="themeMode" value="dark" /><span data-i18n="themeDark">深色</span></label>
         </div>
         <p class="hint" data-i18n="themeHint">只影响这台设备的界面颜色，不影响打包结果。</p>
+        <p class="hint about-title" data-i18n="playerEngineTitle">播放器内核</p>
+        <div class="radio-group" role="radiogroup" aria-label="播放器内核">
+          <label class="radio-row"><input type="radio" name="playerEngine" value="web" checked /><span data-i18n="playerEngineWeb">网页播放器</span></label>
+          <label class="radio-row"><input type="radio" name="playerEngine" value="native" /><span data-i18n="playerEngineNative">原生 ExoPlayer（实验）</span></label>
+        </div>
+        <p class="hint" data-i18n="playerEngineHint">原生内核支持系统画中画、方向与后台都由系统管；觉得不合适随时切回网页播放器。</p>
       </div>
 
       <!-- 关于 -->
@@ -313,8 +319,8 @@
   <iframe id="playerFrame" class="player-frame" title="在线播放" allow="autoplay; fullscreen" allowfullscreen></iframe>
 </div>
 
-<script src="/joblib.js?v=2.5.17"></script>
-<script src="/app.js?v=2.5.17"></script>
-<script src="/dlcenter.js?v=2.5.17" defer></script>
+<script src="/joblib.js?v=2.5.18-beta.1"></script>
+<script src="/app.js?v=2.5.18-beta.1"></script>
+<script src="/dlcenter.js?v=2.5.18-beta.1" defer></script>
 </body>
 </html>

@@ -2742,6 +2742,24 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(css.includes('wePlayerIn') && css.includes('.player-dialog.is-closing'),
         '弹层开关要有淡入淡出过渡，不要硬切');
 
+      // 2.5.18：原生播放器（Media3/ExoPlayer）作为可切换内核，默认仍走网页播放器
+      const gradle = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'build.gradle'), 'utf8');
+      assert.ok(gradle.includes('androidx.media3:media3-exoplayer') && gradle.includes('androidx.media3:media3-ui'),
+        '原生播放内核要引入 Media3（ExoPlayer + PlayerView）');
+      const playerAct = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
+        'com', 'wempkg', 'app', 'PlayerActivity.java'), 'utf8');
+      assert.ok(playerAct.includes('new ExoPlayer.Builder') && playerAct.includes('PlayerView'),
+        'PlayerActivity 要用 ExoPlayer 播放并带官方控件');
+      assert.ok(playerAct.includes('PictureInPictureParams') && playerAct.includes('SCREEN_ORIENTATION_SENSOR_LANDSCAPE'),
+        '原生播放页要支持系统画中画，并按视频比例锁横竖屏');
+      assert.ok(manifest.includes('supportsPictureInPicture'),
+        'Manifest 要给播放页声明画中画能力');
+      assert.ok(java.includes('openNativePlayer') && appSrc.includes('openNativePlayer'),
+        '原生播放页要有桥，网页能把绝对播放地址交过去');
+      assert.ok(appSrc.includes("PLAYER_ENGINE_KEY") && appSrc.includes('function playItem')
+        && appSrc.includes("localStorage.getItem(PLAYER_ENGINE_KEY) === 'native'"),
+        '播放器内核要能切换，且原生不可用时自动退回网页弹层');
+
       // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
       assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')
         && appSrc.includes('frame.style.cssText'),
