@@ -1091,10 +1091,10 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
 .radio-row input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 
 /* ---------- 视频壁纸播放器（弹层 / 悬浮窗内嵌，透明底只显示播放器） ---------- */
-.player-page { margin: 0; min-height: 100vh; height: 100%; background: transparent; color: var(--text); display: flex; flex-direction: column; }
-/* 播放器垂直居中，只显示视频本体 + 底部一条细缓存进度条 */
-.player-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 0; overflow: hidden; }
-.player-stage { position: relative; width: 100%; flex: 0 0 auto; aspect-ratio: 16 / 9; max-height: 78vh; overflow: hidden; background: var(--video-bg); }
+.player-page { margin: 0; min-height: 100vh; height: 100%; background: var(--video-bg); color: var(--text); display: flex; flex-direction: column; }
+/* 播放器垂直居中铺满整层，只显示视频本体 + 紧贴下方一条细缓存进度条，不再有白边留白 */
+.player-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; width: 100%; padding: 0; overflow: hidden; }
+.player-stage { position: relative; width: 100%; flex: 0 1 auto; aspect-ratio: 16 / 9; max-height: 88vh; overflow: hidden; background: var(--video-bg); }
 /* 竖屏视频（手机壁纸常见）：按高度定宽，竖着居中占满 */
 .player-stage.is-portrait { aspect-ratio: 9 / 16; width: auto; height: min(82vh, 100%); max-height: none; }
 .player-stage video { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--video-bg); }

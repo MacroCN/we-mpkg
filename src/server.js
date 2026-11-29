@@ -242,7 +242,11 @@ function serveStatic(req, res, pathname) {
   }
   fs.stat(safe, (err, st) => {
     if (err || !st.isFile()) { res.writeHead(404); return res.end('Not Found'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(safe).toLowerCase()] || 'application/octet-stream' });
+    const ext = path.extname(safe).toLowerCase();
+    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream' };
+    // 页面必须每次回源：WebView 一旦吃住旧 index.html，弹层/播放器这类新 DOM 就永远见不到
+    headers['Cache-Control'] = ext === '.html' ? 'no-store, must-revalidate' : 'no-cache';
+    res.writeHead(200, headers);
     fs.createReadStream(safe).pipe(res);
   });
 }

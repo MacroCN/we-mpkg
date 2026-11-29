@@ -2693,6 +2693,22 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(appSrc.includes('openPlayer') && appSrc.includes("type === 'player:close'")
         && appSrc.includes('restoreFromOverlay'), '播放器以主页弹层打开，返回只关层，悬浮窗可恢复');
       assert.ok(!html.includes('player-bar') && html.includes('player-buffer'), '播放器页不再有顶栏/信息区，只留底部细进度条');
+
+      // 2.5.10：悬浮窗可拖动 + 播放进度继承 + 小窗失败/t 不吞掉弹层
+      assert.ok(java.includes('updateViewLayout') && java.includes('miniX') && java.includes('OnTouchListener'),
+        '全局小窗要能拖动，位置记到偏好里');
+      assert.ok(java.includes('String openOverlayMini(') && /return "needpermission"|out\[0\] = "needpermission"/.test(java),
+        '开小窗要回状态，没授权时网页保留弹层');
+      assert.ok(java.includes('restoreOverlayMini(final double pos)') || java.includes('restoreOverlayMini(String pos)'),
+        '恢复大屏要把小窗里的播放位置带回去');
+      assert.ok(js.includes('resumeAt') && js.includes('mini=1&t=') && js.includes('restoreOverlayMini(String('),
+        '小窗进出都要继承播放进度');
+      assert.ok(appSrc.includes('restoreFromOverlay(at)') && appSrc.includes("'&t=' + pos"),
+        '主页重开弹层要接着小窗的进度播');
+      assert.ok(js.includes('location.origin + \'/player.html?mini=1') , '小窗地址必须绝对路径，否则原生同源校验直接拒');
+      assert.ok(js.includes('needpermission') && js.includes('hasOverlayPermission'), '没权限时不关弹层，等授权回来自动开');
+      const srv = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+      assert.ok(/ext === '\.html' \? 'no-store/.test(srv), 'index.html 不能被 WebView 缓存住，否则新弹层永远不生效');
     });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });
