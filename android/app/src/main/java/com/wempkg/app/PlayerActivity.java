@@ -1,5 +1,6 @@
 package com.wempkg.app;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.Context;
@@ -27,6 +28,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -39,6 +41,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.ui.PlayerControlView;
 import androidx.media3.ui.PlayerView;
 
 import java.io.InputStream;
@@ -73,6 +76,10 @@ public class PlayerActivity extends Activity {
     private PlayerView view;
     private FrameLayout root;
     private FrameLayout topBar;
+    /** 顶部按钮条为了避开状态栏而整体下移的像素（动画中的实时值） */
+    private float barOffsetPx;
+    private boolean barShown = true;
+    private ValueAnimator barOffsetAnimator;
     private TextView hud;
     /** 用户点过「横竖屏切换」之后，就别再被视频宽高自动锁方向了 */
     private boolean userRotated;
@@ -165,6 +172,11 @@ public class PlayerActivity extends Activity {
                 .setTrackSelector(trackSelector)
                 .build();
         view.setPlayer(player);
+        // 顶部按钮条 + 渐变底都跟着播放器控件一起显隐：控件收起时画面上不留任何压层
+        try {
+            view.setControllerVisibilityListener((PlayerControlView.VisibilityListener) visibility ->
+                    syncTopBarVisibility(visibility == View.VISIBLE));
+        } catch (Throwable ignore) { /* 版本差异，忽略 */ }
         player.addListener(new Player.Listener() {
             @Override
             public void onVideoSizeChanged(VideoSize size) {
@@ -343,12 +355,14 @@ public class PlayerActivity extends Activity {
     private FrameLayout buildTopBar() {
         FrameLayout bar = new FrameLayout(this);
         bar.setClipChildren(false);
-        // 顶部压一层很浅的渐变底：亮画面上按钮也看得清，又不像一条黑带
+        // 顶部压一层很浅的渐变底：亮画面上按钮也看得清，又不像一条黑带。
+        // 用多级透明度让黑→透明一路渐变下去，不会在状态栏下沿切出一条硬边。
         GradientDrawable scrim = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0xB3000000, 0x66000000, 0x00000000});
+                new int[] {0x99000000, 0x7A000000, 0x52000000, 0x26000000, 0x00000000});
         bar.setBackground(scrim);
-        bar.setPadding(0, dp(6), 0, dp(14));
+        // 底部留高一点的分给渐变，让它慢慢淡下去
+        bar.setPadding(0, dp(8), 0, dp(44));
 
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(40), dp(40));
         backLp.gravity = Gravity.START | Gravity.TOP;
@@ -416,6 +430,8 @@ public class PlayerActivity extends Activity {
         int target;
         if (visible > 0) {
             target = Math.max(visible, statusBarDimenPx());
+            // 状态栏既然露出来了，按钮条也得露出来（否则用户没法点返回/切方向）
+            syncTopBarVisibility(true);
             // 状态栏露出来后给它几秒展示时间，然后自动收回去、按钮也归位
             scheduleHideBars();
         } else if (SystemClock.uptimeMillis() < forcedInsetUntil) {
@@ -470,16 +486,66 @@ public class PlayerActivity extends Activity {
         applyImmersive();
     }
 
-    /** 状态栏露出多少，就把整条顶部按钮往下推多少（系统栏再藏回去时自动归位） */
+    /** 状态栏露出多少，就把整条顶部按钮平滑地往下推多少（系统栏再藏回去时同样平滑归位） */
     private void updateTopBarInset(int topPx) {
         if (topBar == null) return;
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) topBar.getLayoutParams();
-        if (lp == null) return;
-        int target = topPx;   // 按钮自己还有 10dp 内边距，这里只补状态栏高度
-        if (lp.topMargin != target) {
-            lp.topMargin = target;
-            topBar.setLayoutParams(lp);
-            topBar.requestLayout();
+        if (barOffsetAnimator != null) {
+            barOffsetAnimator.cancel();
+            barOffsetAnimator = null;
+        }
+        float from = barOffsetPx;
+        float to = topPx;
+        if (Math.abs(from - to) < 0.5f) {
+            barOffsetPx = to;
+            applyBarTransform();
+            return;
+        }
+        // 用位移而不是改 margin/layout：不触发重新布局，滑出状态栏时按钮是"浮"下去的，不会一跳
+        ValueAnimator anim = ValueAnimator.ofFloat(from, to);
+        anim.setDuration(220);
+        anim.setInterpolator(new DecelerateInterpolator());
+        anim.addUpdateListener(a -> {
+            Object v = a.getAnimatedValue();
+            barOffsetPx = v instanceof Float ? (Float) v : to;
+            applyBarTransform();
+        });
+        barOffsetAnimator = anim;
+        anim.start();
+    }
+
+    /** 把「状态栏让位位移」和「控件显隐」合成一个最终位移 */
+    private void applyBarTransform() {
+        if (topBar == null) return;
+        topBar.setTranslationY(barOffsetPx + (barShown ? 0f : -dp(18)));
+    }
+
+    /** 控件显隐跟着播放器自己的控件走：一起淡入淡出，不留一条常驻的渐变带 */
+    private void syncTopBarVisibility(boolean shown) {
+        if (barShown == shown) return;
+        barShown = shown;
+        if (topBar == null) return;
+        topBar.animate().cancel();
+        if (shown) {
+            topBar.setVisibility(View.VISIBLE);
+            topBar.setAlpha(0f);
+            topBar.setTranslationY(barOffsetPx - dp(18));
+            topBar.animate()
+                    .setDuration(200)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .alpha(1f)
+                    .translationY(barOffsetPx)
+                    .start();
+        } else {
+            topBar.animate()
+                    .setDuration(180)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .alpha(0f)
+                    .translationY(barOffsetPx - dp(18))
+                    .withEndAction(() -> {
+                        // INVISIBLE 才真正让触摸穿透回播放器，否则整条顶部手感是死的
+                        if (topBar != null && !barShown) topBar.setVisibility(View.INVISIBLE);
+                    })
+                    .start();
         }
     }
 
@@ -529,12 +595,12 @@ public class PlayerActivity extends Activity {
             float cy = h / 2f;
             float r = Math.min(w, h) / 2f;
 
-            // 圆形底，压在亮画面上也看得清
+            // 圆形底，压在亮画面上也看得清；透明度压低，别抢画面
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xCC1B1B1B);
+            paint.setColor(0x8C1B1B1B);
             canvas.drawCircle(cx, cy, r, paint);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(0x33FFFFFF);
+            paint.setColor(0x2EFFFFFF);
             paint.setStrokeWidth(d(1));
             canvas.drawCircle(cx, cy, r - d(0.5f), paint);
 
@@ -635,7 +701,12 @@ public class PlayerActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean inPip, Configuration config) {
         super.onPictureInPictureModeChanged(inPip, config);
         if (view != null) view.setUseController(!inPip);   // 画中画里不要控件，只留画面
-        if (topBar != null) topBar.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        barShown = !inPip;
+        if (topBar != null) {
+            topBar.animate().cancel();
+            topBar.setAlpha(inPip ? 0f : 1f);
+            topBar.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        }
     }
 
     @Override
