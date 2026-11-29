@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Rational;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -84,6 +85,19 @@ public class PlayerActivity extends Activity {
     private boolean audioDisabled;
     private int audioPollTries;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    /** 顶部按钮 / 状态栏让位用的 UI 线程 */
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private boolean insetPolling;
+    private long forcedInsetUntil;
+    private Runnable barHideTask;
+    private final Runnable insetPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (!insetPolling) return;
+            applyStatusBarInsetFromWindow();
+            uiHandler.postDelayed(this, 300);
+        }
+    };
 
     private ExoPlayer audioPlayer;
     private float baseBrightness = -1f;
@@ -122,26 +136,18 @@ public class PlayerActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         // 顶部悬浮按钮条：左上返回、右上「横竖屏切换 + 小窗」。
-        // 全屏时状态栏是靠滑动手势「临时浮层」显示的，那种临时栏不会触发 insets 变化回调，
-        // 所以不能只靠 insets：这里直接把状态栏那一条高度常驻留出来，按钮永远在它下面。
+        // 默认贴着屏幕最上沿（不预留任何条），只在状态栏真的露出来时才整体下移让位，
+        // 这样既不会留下一条黑边，也不会被状态栏压住。
         topBar = buildTopBar();
         root.addView(topBar, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         root.setClipChildren(false);
         setContentView(root);
         topBar.bringToFront();
-        updateTopBarInset(statusBarInsetPx());
+        updateTopBarInset(0);
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int top;
-            if (Build.VERSION.SDK_INT >= 30) {
-                // ignoringVisibility：状态栏隐藏时也给真实高度，免得回调把按钮又抬回被遮挡的位置
-                top = insets.getInsetsIgnoringVisibility(
-                        WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
-            } else {
-                top = Math.max(insets.getSystemWindowInsetTop(), statusBarDimenPx());
-            }
-            updateTopBarInset(Math.max(top, statusBarDimenPx()));
+            applyStatusBarInsetFromWindow();
             return insets;
         });
         root.requestApplyInsets();
@@ -264,6 +270,8 @@ public class PlayerActivity extends Activity {
                 if (dragBrightness < 0f) dragBrightness = 1f;
                 AudioManager am2 = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                 dragVolume = am2 != null ? am2.getStreamVolume(AudioManager.STREAM_MUSIC) : baseVolume;
+                // 从最顶上开始按：很可能是要把状态栏滑出来，先让位，不等系统通知
+                preemptStatusBarSwipe(ev.getY());
             }
             gestures.onTouchEvent(ev);
             if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_CANCEL) {
@@ -335,6 +343,12 @@ public class PlayerActivity extends Activity {
     private FrameLayout buildTopBar() {
         FrameLayout bar = new FrameLayout(this);
         bar.setClipChildren(false);
+        // 顶部压一层很浅的渐变底：亮画面上按钮也看得清，又不像一条黑带
+        GradientDrawable scrim = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0xB3000000, 0x66000000, 0x00000000});
+        bar.setBackground(scrim);
+        bar.setPadding(0, dp(6), 0, dp(14));
 
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(40), dp(40));
         backLp.gravity = Gravity.START | Gravity.TOP;
@@ -375,34 +389,84 @@ public class PlayerActivity extends Activity {
         return dp(24);
     }
 
-    /**
-     * 状态栏（含刘海）占掉的高度。
-     * 沉浸式全屏下状态栏是「滑出来才显示的临时浮层」，不会触发 insets 变化，
-     * 所以按钮条按这个高度常驻让位，怎么滑都压不到。
-     */
-    private int statusBarInsetPx() {
-        int dimen = statusBarDimenPx();
+    /** 状态栏此刻「真的露出来」多少像素；完全隐藏时返回 0 */
+    private int visibleStatusBarPx() {
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 WindowInsets ins = getWindowManager().getCurrentWindowMetrics().getWindowInsets();
-                int h = ins.getInsetsIgnoringVisibility(
-                        WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
+                int h = ins.getInsets(WindowInsets.Type.statusBars()).top;
                 if (h > 0) return h;
-            } catch (Throwable ignore) { /* 用资源兜底 */ }
-        } else {
-            try {
-                int h = getWindow().getDecorView().getRootWindowInsets().getSystemWindowInsetTop();
-                if (h > 0) return h;
-            } catch (Throwable ignore) { /* 用资源兜底 */ }
+            } catch (Throwable ignore) { /* 走下面兜底 */ }
         }
-        return dimen;
+        try {
+            WindowInsets ins = getWindow().getDecorView().getRootWindowInsets();
+            if (ins != null) {
+                int h = ins.getSystemWindowInsetTop();
+                if (h > 0) return h;
+            }
+        } catch (Throwable ignore) { /* ignore */ }
+        // insets 不可信的 ROM：刚刚从顶部边缘按/划过，就认为状态栏已经被叫出来了
+        if (SystemClock.uptimeMillis() < forcedInsetUntil) return statusBarDimenPx();
+        return 0;
+    }
+
+    /** 按"当前状态栏可见高度"实时摆放顶部按钮：可见就让位，隐藏就贴顶（不留黑边） */
+    private void applyStatusBarInsetFromWindow() {
+        int visible = visibleStatusBarPx();
+        int target;
+        if (visible > 0) {
+            target = Math.max(visible, statusBarDimenPx());
+            // 状态栏露出来后给它几秒展示时间，然后自动收回去、按钮也归位
+            scheduleHideBars();
+        } else if (SystemClock.uptimeMillis() < forcedInsetUntil) {
+            target = statusBarDimenPx();
+        } else {
+            target = 0;
+        }
+        updateTopBarInset(target);
+    }
+
+    private void scheduleHideBars() {
+        // 轮询每 300ms 会走到这里，已经排好队就别反复重排，否则永远等不到那一刻
+        if (barHideTask != null) return;
+        barHideTask = () -> {
+            barHideTask = null;
+            if (visibleStatusBarPx() > 0) {
+                applyImmersive();       // 把状态栏收回去
+                updateTopBarInset(0);   // 按钮同时归位，视觉上不会跳
+            }
+        };
+        uiHandler.postDelayed(barHideTask, 3000);
+    }
+
+    /**
+     * 状态栏是靠顶部边缘下滑唤出的临时浮层，某些 ROM 上它出现/消失时
+     * 根本不发 insets 回调，所以这里用轻量轮询兜底（300ms 一次，只在页面可见时跑）。
+     */
+    private void startInsetPolling() {
+        if (insetPolling) return;
+        insetPolling = true;
+        uiHandler.postDelayed(insetPoll, 300);
+    }
+
+    private void stopInsetPolling() {
+        insetPolling = false;
+        uiHandler.removeCallbacks(insetPoll);
+    }
+
+    /** 顶上边缘一按/一滑，多半是用户要把状态栏叫出来：先让位，别等系统通知 */
+    private void preemptStatusBarSwipe(float y) {
+        if (y > statusBarDimenPx() * 1.6f) return;
+        forcedInsetUntil = SystemClock.uptimeMillis() + 3500;
+        applyStatusBarInsetFromWindow();
     }
 
     /** 横竖屏切换后状态栏高度会变，重新让一次位 */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        updateTopBarInset(statusBarInsetPx());
+        forcedInsetUntil = 0;
+        applyStatusBarInsetFromWindow();
         applyImmersive();
     }
 
@@ -574,11 +638,31 @@ public class PlayerActivity extends Activity {
         if (topBar != null) topBar.setVisibility(inPip ? View.GONE : View.VISIBLE);
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        startInsetPolling();
+        applyStatusBarInsetFromWindow();
+    }
+
+    @Override
+    protected void onPause() {
+        stopInsetPolling();
+        if (barHideTask != null) {
+            uiHandler.removeCallbacks(barHideTask);
+            barHideTask = null;
+        }
+        super.onPause();
+    }
+
     /** 从别的页面回来（或状态栏被叫出来又收回去）时，重新压成全屏 */
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && !isInPictureInPictureMode()) applyImmersive();
+        if (hasFocus && !isInPictureInPictureMode()) {
+            applyImmersive();
+            applyStatusBarInsetFromWindow();
+        }
     }
 
     // ---------------- ffmpeg 音频兜底 ----------------
