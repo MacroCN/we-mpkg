@@ -22,6 +22,7 @@ import android.widget.TextView;
 import java.io.File;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
@@ -70,6 +71,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 崩溃兜底要先装上：安卓上 Node 就在本进程里，任何异常都可能表现为「App 用着用着闪退」
+        CrashGuard.install(this);
         // 启动窗口底色沿用上次网页实际用的主题：主题固定成 Light，靠资源没法自动跟系统，
         // 用 SharedPreferences 记住网页报上来的明暗，冷启动就不会闪一下反色。
         boolean lastDark = getPreferences(MODE_PRIVATE).getBoolean("lastDarkTheme", true);
@@ -591,6 +594,9 @@ public class MainActivity extends Activity {
             });
         }
 
+        // 上次如果崩过，先把日志导出来（下载目录），用户可以直接把文件发出来
+        reportLastCrash();
+
         // 默认直接进本地模式（首次启动也自动起 Node），上次选过远程就恢复远程
         // 但如果是系统重建（旋屏/被系统回收后回来），先恢复 WebView 现场，绝不重新加载
         if (savedInstanceState != null && restoreWebState(savedInstanceState)) {
@@ -606,6 +612,37 @@ public class MainActivity extends Activity {
     }
 
     private static final String WEB_STATE_KEY = "webViewState";
+
+    /**
+     * 上次启动崩过就把现场导出来：crash.log + node.log 尾巴 → 下载目录里一个 txt，
+     * 用户直接把这个文件发出来就能定位（手机上没有 logcat，只能这样拿日志）。
+     */
+    private void reportLastCrash() {
+        String crash = CrashGuard.takeLast(getApplicationContext());
+        if (crash == null || crash.isEmpty()) return;
+        StringBuilder body = new StringBuilder("we-mpkg 崩溃报告\n");
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            body.append("版本: ").append(pi.versionName).append("  (").append(pi.versionCode).append(")\n");
+        } catch (Exception ignore) { /* 版本号拿不到也继续 */ }
+        body.append("机型: ").append(android.os.Build.MANUFACTURER).append(' ')
+                .append(android.os.Build.MODEL).append("  Android ").append(android.os.Build.VERSION.RELEASE).append('\n');
+        body.append("\n--- Java 未捕获异常 ---\n").append(crash).append('\n');
+        String node = CrashGuard.readText(NodeRunner.logFile(getApplicationContext()));
+        if (!node.isEmpty()) {
+            int from = Math.max(0, node.length() - 30000);
+            body.append("--- node.log（末尾） ---\n").append(node.substring(from)).append('\n');
+        }
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new java.util.Date());
+        String saved = CrashGuard.export(getApplicationContext(), "we-mpkg-crash-" + stamp + ".txt", body.toString());
+        String msg = saved != null
+                ? "上次运行崩了，日志已存到: " + saved
+                : "上次运行崩了（日志没能写到下载目录，可发截图/说明）";
+        status(msg);
+        try {
+            android.widget.Toast.makeText(getApplicationContext(), msg, android.widget.Toast.LENGTH_LONG).show();
+        } catch (Throwable ignore) { /* 不在前台就别弹 */ }
+    }
 
     private boolean restoreWebState(Bundle saved) {
         Bundle ws = saved.getBundle(WEB_STATE_KEY);

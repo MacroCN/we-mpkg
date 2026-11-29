@@ -2792,6 +2792,16 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(srvSrc.includes("'/api/play/audio'") && srvSrc.includes('/api/hub/play/audio'),
         '主服务要把 /api/play/audio 转发到下载中心');
 
+      assert.ok(java.includes('CrashGuard.install') && java.includes('reportLastCrash')
+        && fs.existsSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
+          'com', 'wempkg', 'app', 'CrashGuard.java')),
+        '崩溃要写进 crash.log 并在下次启动导出到下载目录（手机上没法抓 logcat）');
+      const wempkgBin = fs.readFileSync(path.join(__dirname, '..', 'bin', 'wempkg.js'), 'utf8');
+      assert.ok(wempkgBin.indexOf("process.on('uncaughtException'") >= 0
+        && wempkgBin.indexOf("process.on('unhandledRejection'") >= 0
+        && wempkgBin.indexOf("process.on('uncaughtException'") < wempkgBin.indexOf("require('../src/config')"),
+        'node 侧未捕获异常要兜住（libnode 在 App 进程里，抛一次就等于整个 App 闪退）');
+
       // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
       assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')
         && appSrc.includes('frame.style.cssText'),
