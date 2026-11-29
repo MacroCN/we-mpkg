@@ -66,8 +66,6 @@ public class MainActivity extends Activity {
     private android.view.WindowManager.LayoutParams miniLp;
     /** 小窗拖拽的小数余量累加器：不足 1px 的位移先存着，攒够再动窗口，避免慢拖一顿一顿 */
     private float miniAccX, miniAccY;
-    /** 页面不支持弹层播放时，放行一次真正的 /player.html 导航（防止拦截 + 放行无限循环） */
-    private boolean allowPlayerNavOnce;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -920,12 +918,11 @@ public class MainActivity extends Activity {
         if ("about".equals(scheme)) return false;
         if (!"http".equals(scheme) && !"https".equals(scheme)) return true;
         if (isSameOrigin(uri, trustedOrigin)) {
-            // 主页里被导航到 /player.html?id=…：不整页跳走，改成在当前页的弹层里播。
-            // 页面侧 openPlayer 已经 preventDefault 了，这里接的是兜底：老页面 / 旧缓存里没有弹层时也会走导航。
-            if (!allowPlayerNavOnce && "/player.html".equals(uri.getPath())) {
-                return tryOpenPlayerInline(uri);
+            // 网页播放器已经删掉了：主页面若还导航到旧的 /player.html?id=…（老页面或旧缓存），
+            // 不加载这个页面，直接把这条播放请求交给原生播放页。
+            if ("/player.html".equals(uri.getPath())) {
+                return openNativeFromPlayerUrl(uri);
             }
-            allowPlayerNavOnce = false;
             return false;
         }
         try {
@@ -939,27 +936,26 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 让页面用弹层打开这个播放地址。页面支持（有 WE_PLAYER.open）就拦下导航；
-     * 不支持时放行一次真正的导航，行为跟以前一样，不至于点了没反应。
+     * 旧路由 /player.html?id=…&t=… 兜底：网页播放器已删除，这里直接把地址拼出来交给原生播放页，
+     * 不再加载那个页面（老页面缓存里残留的整页跳转也就不会出现黑屏）。没有 id 就当无效导航拦掉。
      */
-    private boolean tryOpenPlayerInline(final Uri uri) {
-        final String url = uri.toString();
+    private boolean openNativeFromPlayerUrl(final Uri uri) {
         String id = uri.getQueryParameter("id");
-        if (id == null || id.isEmpty()) return false;
-        double t = 0;
-        try { t = Double.parseDouble(String.valueOf(uri.getQueryParameter("t"))); } catch (Exception ignore) { }
-        final String js = "(function(){try{if(!window.WE_PLAYER||!window.WE_PLAYER.open)return false;"
-                + "window.WE_PLAYER.open(" + jsString(id) + "," + (long) Math.max(0, t) + ");return true;"
-                + "}catch(e){return false;}})()";
-        final WebView w = web;
-        if (w == null) return false;
-        w.evaluateJavascript(js, new android.webkit.ValueCallback<String>() {
-            @Override public void onReceiveValue(String v) {
-                if ("true".equals(v)) return;
-                allowPlayerNavOnce = true;
-                try { w.loadUrl(url); } catch (Exception ignore) { }
+        if (id == null || id.isEmpty()) return true;
+        long t = 0;
+        try { t = (long) Math.max(0, Double.parseDouble(String.valueOf(uri.getQueryParameter("t")))); } catch (Exception ignore) { }
+        String origin = "http://127.0.0.1:" + PORT;
+        try {
+            Uri page = Uri.parse(currentPageUrl == null ? "" : currentPageUrl);
+            if (page.getScheme() != null && page.getHost() != null) {
+                origin = page.getScheme() + "://" + page.getHost()
+                        + (page.getPort() > 0 ? ":" + page.getPort() : "");
             }
-        });
+        } catch (Exception ignore) { }
+        final String video = origin + "/api/play/video?id=" + Uri.encode(id);
+        final String audio = origin + "/api/play/audio?id=" + Uri.encode(id);
+        final long start = t;
+        runOnUiThread(() -> openNativePlayerCore(video, String.valueOf(start), audio));
         return true;
     }
 
