@@ -1231,8 +1231,17 @@ function ensurePlayerOverlay() {
 // ---------- 播放器内核：原生 ExoPlayer / 网页弹层 ----------
 // 设置里可切；默认原生（用户的实测结论是原生更丝滑），原生不可用（旧 APK 没这个桥）时自动退回网页弹层。
 const PLAYER_ENGINE_KEY = 'playerEngine';
+const PLAYER_ENGINE_DEFAULT_KEY = 'playerEngineDefault';
 function playerEngine() {
-  try { return localStorage.getItem(PLAYER_ENGINE_KEY) === 'web' ? 'web' : 'native'; } catch { return 'native'; }
+  try {
+    // 换默认内核那一次：老装机里可能还存着 2.5.18 时手选的 web，这里只迁移一次，
+    // 之后用户自己选「网页播放器」仍然算数（不反复抢）。
+    if (localStorage.getItem(PLAYER_ENGINE_DEFAULT_KEY) !== 'native') {
+      localStorage.setItem(PLAYER_ENGINE_DEFAULT_KEY, 'native');
+      localStorage.setItem(PLAYER_ENGINE_KEY, 'native');
+    }
+    return localStorage.getItem(PLAYER_ENGINE_KEY) === 'web' ? 'web' : 'native';
+  } catch { return 'native'; }
 }
 function nativePlayerReady() {
   return !!(window.Android && typeof window.Android.openNativePlayer === 'function');

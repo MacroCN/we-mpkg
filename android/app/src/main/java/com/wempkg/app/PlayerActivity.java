@@ -72,7 +72,6 @@ public class PlayerActivity extends Activity {
     private GestureDetector gestures;
 
     private String audioUrl;
-    private boolean controllerVisible = true;
     private boolean audioFallbackStarted;
     private boolean audioDisabled;
     private int audioPollTries;
@@ -81,6 +80,8 @@ public class PlayerActivity extends Activity {
     private ExoPlayer audioPlayer;
     private float baseBrightness = -1f;
     private int baseVolume = -1;
+    private float dragBrightness = 1f;
+    private int dragVolume = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -119,7 +120,9 @@ public class PlayerActivity extends Activity {
         lp.topMargin = dp(14);
         lp.rightMargin = dp(14);
         root.addView(pipBtn, lp);
+        root.setClipChildren(false);
         setContentView(root);
+        pipBtn.bringToFront();
 
         // 先交给系统，拿到视频宽高后再按比例锁（跟网页版播放器同一套规则：竖视频锁竖、横视频锁横）
         try { setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR); } catch (Throwable ignore) { }
@@ -172,18 +175,10 @@ public class PlayerActivity extends Activity {
             @Override
             public boolean onDown(MotionEvent e) { return true; }
 
-            @Override
-            public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (view != null) {
-                    if (controllerVisible) { view.hideController(); controllerVisible = false; }
-                    else { view.showController(); controllerVisible = true; }
-                }
-                return true;
-            }
-
+            // 单击显隐控件交给 PlayerView 自己处理（它本来就会），这里不再抢。
             @Override
             public boolean onDoubleTap(MotionEvent e) {
-                if (player == null) return true;
+                if (player == null) return false;
                 long pos = player.getCurrentPosition();
                 long dur = player.getDuration();
                 long delta = e.getX() < view.getWidth() / 2f ? -SEEK_STEP_MS : SEEK_STEP_MS;
@@ -192,7 +187,7 @@ public class PlayerActivity extends Activity {
                 player.seekTo(target);
                 Toast.makeText(PlayerActivity.this,
                         delta > 0 ? "快进 10 秒" : "后退 10 秒", Toast.LENGTH_SHORT).show();
-                return true;
+                return false;
             }
 
             @Override
@@ -205,39 +200,50 @@ public class PlayerActivity extends Activity {
             @Override
             public boolean onScroll(MotionEvent down, MotionEvent cur, float dx, float dy) {
                 if (down == null || cur == null) return false;
+                // 只认横向滑动，且要够长，避免和进度条拖动抢
                 float dxTotal = cur.getX() - down.getX();
+                if (Math.abs(dxTotal) < dp(16)) return false;
                 boolean leftSide = down.getX() < view.getWidth() / 2f;
                 float ratio = dxTotal / Math.max(1f, view.getWidth());
                 if (leftSide) adjustBrightness(ratio);
                 else adjustVolume(ratio);
-                return true;
+                return false;
             }
         });
 
+        // 关键：这里只「旁听」，永远 return false —— 手势不能把事件吞掉，
+        // 否则 PlayerView 自己的控件（播放键、进度条、倍速）一个都点不动。
         view.setOnTouchListener((v, ev) -> {
-            boolean handled = gestures.onTouchEvent(ev);
+            if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                // 记录按下瞬间的亮度和音量，滑动时按「位移比例」在这个基准上加减，
+                // 不能用每帧的累计值反复叠加，否则手指一动直接冲到最大/最小。
+                try { dragBrightness = getWindow().getAttributes().screenBrightness; } catch (Throwable ignore) { }
+                if (dragBrightness < 0f) dragBrightness = 1f;
+                AudioManager am2 = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                dragVolume = am2 != null ? am2.getStreamVolume(AudioManager.STREAM_MUSIC) : baseVolume;
+            }
+            gestures.onTouchEvent(ev);
             if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_CANCEL) {
-                // 长按松手 / 滑动结束：倍速和亮度音量都回到正常值
+                // 长按松手 / 滑动结束：倍速和亮度都回到正常值
                 if (player != null && player.getPlaybackParameters().speed != 1f) {
                     player.setPlaybackSpeed(1f);
                 }
                 try {
                     WindowManager.LayoutParams attrs = getWindow().getAttributes();
-                    if (attrs.screenBrightness >= 0f && attrs.screenBrightness != baseBrightness) {
-                        attrs.screenBrightness = baseBrightness < 0f ? 1f : baseBrightness;
+                    if (attrs.screenBrightness >= 0f) {
+                        attrs.screenBrightness = baseBrightness;   // -1 表示「跟系统走」
                         getWindow().setAttributes(attrs);
                     }
                 } catch (Throwable ignore) { /* ignore */ }
             }
-            return handled;
+            return false;
         });
     }
 
     private void adjustBrightness(float ratio) {
         try {
             WindowManager.LayoutParams attrs = getWindow().getAttributes();
-            float base = attrs.screenBrightness >= 0f ? attrs.screenBrightness : 1f;
-            float next = Math.max(0.05f, Math.min(1f, base - ratio));
+            float next = Math.max(0.05f, Math.min(1f, dragBrightness + ratio));
             attrs.screenBrightness = next;
             getWindow().setAttributes(attrs);
         } catch (Throwable ignore) { /* ignore */ }
@@ -248,8 +254,7 @@ public class PlayerActivity extends Activity {
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
             int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-            int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-            int next = Math.round(cur - ratio * max);
+            int next = Math.round(dragVolume + ratio * max);
             next = Math.max(0, Math.min(max, next));
             am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
         } catch (Throwable ignore) { /* ignore */ }
@@ -261,10 +266,18 @@ public class PlayerActivity extends Activity {
         TextView b = new TextView(this);
         b.setText("小窗");
         b.setTextColor(Color.WHITE);
-        b.setTextSize(12);
+        b.setTextSize(13);
         b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(10), dp(6), dp(10), dp(6));
-        b.setBackgroundColor(0x66000000);
+        b.setPadding(dp(14), dp(9), dp(14), dp(9));
+        b.setMinWidth(dp(60));
+        b.setMinHeight(dp(36));
+        // 圆角 + 半透明底：压在画面上也要看得清
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xCC1B1B1B);
+        bg.setCornerRadius(dp(18));
+        bg.setStroke(dp(1), 0x66FFFFFF);
+        b.setBackground(bg);
+        b.setElevation(dp(8));
         b.setOnClickListener(v -> enterPip());
         return b;
     }
