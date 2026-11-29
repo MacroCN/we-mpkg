@@ -31,6 +31,8 @@
   /* 播放器控件层：视频页固定深色，不随主题变（浅色主题下也压在画面之上） */
   --pc-scrim: rgba(0, 0, 0, 0.52);
   --pc-scrim-strong: rgba(0, 0, 0, 0.82);
+  /* 播放弹层遮罩：半透明 + 模糊，让主页内容透出来、被虚化，而不是压成全黑 */
+  --player-blur-scrim: rgba(10, 14, 20, 0.55);
   --pc-line: rgba(255, 255, 255, 0.22);
   --pc-chip: rgba(8, 14, 20, 0.6);
   --pc-chip-active: rgba(8, 14, 20, 0.88);
@@ -1091,28 +1093,29 @@ button.ghost:disabled { opacity: 0.45; cursor: default; }
 .radio-row input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 
 /* ---------- 视频壁纸播放器（弹层 / 悬浮窗内嵌，透明底只显示播放器） ---------- */
-.player-page { margin: 0; min-height: 100vh; height: 100%; background: var(--video-bg); color: var(--text); display: flex; flex-direction: column; }
-/* 播放器垂直居中铺满整层，只显示视频本体 + 紧贴下方一条细缓存进度条，不再有白边留白 */
-.player-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; width: 100%; padding: 0; overflow: hidden; }
-.player-stage { position: relative; width: 100%; flex: 0 1 auto; aspect-ratio: 16 / 9; max-height: 88vh; overflow: hidden; background: var(--video-bg); }
-/* 竖屏视频（手机壁纸常见）：按高度定宽，竖着居中占满 */
-.player-stage.is-portrait { aspect-ratio: 9 / 16; width: auto; height: min(82vh, 100%); max-height: none; }
+/* 弹层模式：iframe 里透出父页的模糊背景，播放器自己透明 */
+.player-page { margin: 0; min-height: 100vh; height: 100%; background: transparent; color: var(--text); display: flex; flex-direction: column; }
+/* 播放器居中成一张卡片，只显示视频本体 + 紧贴下方一条细缓存进度条 */
+.player-main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; width: 100%; padding: 0 10px; overflow: hidden; }
+.player-stage { position: relative; width: 100%; flex: 0 1 auto; aspect-ratio: 16 / 9; max-height: 74vh; overflow: hidden; background: var(--video-bg); border-radius: 12px; box-shadow: 0 18px 50px var(--pc-shadow); }
+/* 竖屏视频（手机壁纸常见）：按高度定宽，竖着居中 */
+.player-stage.is-portrait { aspect-ratio: 9 / 16; width: auto; height: min(74vh, 100%); max-height: none; }
 .player-stage video { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--video-bg); }
 .player-stage video.dim { visibility: hidden; }
 /* 缓存进度：播放器下方一条 3px 细线，只显示颜色条、不带文字 */
 .player-buffer { flex: 0 0 auto; width: 100%; height: 3px; background: var(--bg-3); overflow: hidden; }
 .player-buffer-fill { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.3s ease; }
-/* 主页上的播放弹层：半透明遮罩 + 全屏 iframe，透明底播放器浮在主页上 */
-.player-dialog { position: fixed; inset: 0; z-index: 80; background: var(--pc-scrim); }
+/* 主页上的播放弹层：半透明 + 模糊遮罩，主页透出来被虚化；iframe 全屏透明 */
+.player-dialog { position: fixed; inset: 0; z-index: 80; background: var(--player-blur-scrim); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
 .player-dialog.hidden { display: none; }
 .player-frame { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
 /* 全局小窗（原生悬浮窗）：视频占满小窗，隐藏缓存条，精简控件更小 */
-.player-page.is-overlay-mini .player-main { gap: 0; }
+.player-page.is-overlay-mini .player-main { gap: 0; padding: 0; }
 .player-page.is-overlay-mini .player-stage,
-.player-page.is-overlay-mini .player-stage.is-portrait { width: 100%; height: 100%; aspect-ratio: auto; max-height: none; }
+.player-page.is-overlay-mini .player-stage.is-portrait { width: 100%; height: 100%; aspect-ratio: auto; max-height: none; border-radius: 0; box-shadow: none; }
 .player-page.is-overlay-mini .player-buffer { display: none; }
 .player-page.is-overlay-mini .pm-bar { left: 3px; right: 3px; bottom: 3px; gap: 3px; }
-.player-page.is-overlay-mini .pm-bar .pc-btn { min-width: 32px; min-height: 32px; padding: 0 4px; font-size: 13px; border-radius: 8px; }
+.player-page.is-overlay-mini .pm-bar .pc-btn { min-width: 36px; min-height: 36px; padding: 0 6px; font-size: 15px; border-radius: 9px; }
 .player-overlay {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 14px; padding: 24px;

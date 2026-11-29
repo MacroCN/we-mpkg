@@ -2723,6 +2723,17 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(vpSrc.includes('OPEN_TIMEOUT_MS') && vpSrc.includes('function withTimeout'),
         '开播放会话要有总超时，不能一直「正在连接 Steam」');
       assert.ok(js.includes('META_TIMEOUT_MS') && js.includes('T.slow'), '前端也要有超时与慢速提示');
+
+      // 2.5.12：弹层背景模糊（不是全黑）；小窗禁用手势只留三按钮
+      assert.ok(css.includes('backdrop-filter: blur') && css.includes('--player-blur-scrim'),
+        '弹层要用模糊 + 半透明遮罩，别把主页压成全黑');
+      assert.ok(appSrc.includes('backdrop-filter:blur') && !/background:#000/.test(appSrc.match(/overlay\.style\.cssText[\s\S]{0,200}/) || ''),
+        '弹层内联样式也要模糊，且不再纯黑');
+      const gestureGuard = /if \(!isOverlayMini\) \{\s*touch\.addEventListener\('touchstart'/.test(js);
+      assert.ok(gestureGuard && js.includes('end if (!isOverlayMini) 手势'),
+        '小窗模式要禁用手势（双击/长按/左右滑/单击切控件），避免和拖拽抢触控');
+      assert.ok(html.includes('pm-play') && html.includes('pm-expand') && html.includes('pm-close'),
+        '小窗只保留暂停 / 恢复全屏 / 关闭三个按钮');
     });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });

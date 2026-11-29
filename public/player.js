@@ -489,6 +489,9 @@
     g.id = null;
   }
 
+  // 全局小窗里禁用手势：小窗靠顶部拖拽条移动，双击/长按/左右滑/单击切控件全部不要，
+  // 只留底部三个按钮（暂停 / 恢复全屏 / 关闭），避免手势和拖拽抢触控。
+  if (!isOverlayMini) {
   touch.addEventListener('touchstart', (e) => {
     if (e.touches.length > 1) { endBoost(); resetGesture(); return; }
     const t = e.changedTouches[0];
@@ -576,6 +579,7 @@
   }, { passive: true });
 
   touch.addEventListener('touchcancel', () => { endBoost(); resetGesture(); }, { passive: true });
+  } // end if (!isOverlayMini) 手势
 
   // ---------- 按钮 ----------
   $('pc-play').addEventListener('click', togglePlay);
