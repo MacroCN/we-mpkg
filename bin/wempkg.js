@@ -1,6 +1,22 @@
 #!/usr/bin/env node
 'use strict';
 /**
+ * 安卓上 Node 是以 libnode 的形式跑在 App 进程里的：一次未捕获异常 / 未处理的 Promise 拒绝，
+ * 就会把整个服务带下去，用户看到的是「用着用着 App 突然闪退」。
+ * 这里统一兜住：只把栈打到日志（node.log），进程继续跑，页面顶多这一次请求失败。
+ * 注意必须写在其它 require 之前，越早越好。
+ */
+process.on('uncaughtException', (e) => {
+  try {
+    console.error('[uncaught] ' + ((e && e.stack) || e));
+  } catch { /* 日志都写不出去就算了，绝不能再抛 */ }
+});
+process.on('unhandledRejection', (e) => {
+  try {
+    console.error('[unhandled-rejection] ' + ((e && (e.stack || e.message)) || e));
+  } catch { /* ignore */ }
+});
+/**
  * we-mpkg 命令行
  *
  *   node bin/wempkg.js serve  [--port 3090]                 打开网页浏览界面
