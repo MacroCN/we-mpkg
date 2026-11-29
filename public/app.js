@@ -1192,6 +1192,7 @@ function closeDetail() {
 
 // ---------- 在线播放弹层 ----------
 // 播放器是主页里的一个 iframe 悬浮层，不整页跳转，返回时只关层、主页和详情抽屉状态都不丢
+// 尺寸/层级直接写内联样式：即使 WebView 缓存了旧 style.css，也绝不会退化成 300×150 的小窗口
 function openPlayer(id, at) {
   const overlay = $('playerOverlay');
   const frame = $('playerFrame');
@@ -1201,6 +1202,11 @@ function openPlayer(id, at) {
     location.href = url;
     return;
   }
+  overlay.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;width:100%;height:100%;'
+    + 'z-index:9999;background:#000;display:block;margin:0;padding:0;border:0;';
+  frame.style.cssText = 'display:block;width:100%;height:100%;border:0;background:#000;margin:0;';
+  document.documentElement.style.overflow = 'hidden';
+  document.body.style.overflow = 'hidden';
   frame.src = url;
   overlay.classList.remove('hidden');
 }
@@ -1210,7 +1216,17 @@ function closePlayer() {
   const frame = $('playerFrame');
   if (!overlay) return;
   overlay.classList.add('hidden');
-  if (frame) frame.src = 'about:blank';   // 释放播放器，停止边下边播
+  overlay.style.cssText = '';
+  if (frame) {
+    frame.style.cssText = '';
+    frame.src = 'about:blank';   // 释放播放器，停止边下边播
+  }
+  // 抽屉开着就继续保持锁滚动，别把详情页的滚动状态放开
+  const drawer = $('drawer');
+  if (!drawer || drawer.classList.contains('hidden')) {
+    document.documentElement.style.overflow = '';
+    document.body.style.overflow = '';
+  }
 }
 
 window.addEventListener('message', (ev) => {
