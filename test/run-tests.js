@@ -2615,6 +2615,25 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.strictEqual(vp.pickVideoFile(files).filename, 'video/b.mkv');
       assert.strictEqual(vp.pickVideoFile([{ filename: 'project.json', size: 1 }]), null, '没有视频时要返回 null');
     });
+    test('manifest 分块：兼容 cb_original / cbOriginal，缺长度时按 offset 推', () => {
+      const sha = 'a'.repeat(40);
+      // Steam 的 ChunkData 里没有 size 字段：块长度是 cb_original / cb_compressed，
+      // protobufjs 出来后可能是下划线也可能被转驼峰，两种都要认
+      const a = vp.normalizeChunks({
+        size: '3000',
+        chunks: [
+          { offset: '0', sha, cb_original: 1000 },
+          { offset: 1000, sha, cbOriginal: 1000 },
+          { offset: 2000, sha },
+        ],
+      });
+      assert.strictEqual(a.length, 3);
+      assert.deepStrictEqual(a.map((c) => c.offset), [0, 1000, 2000]);
+      assert.deepStrictEqual(a.map((c) => c.size), [1000, 1000, 1000], '缺长度的块要补到文件末尾');
+      const b = vp.normalizeChunks({ size: 2000, chunks: [{ offset: 0, sha }, { offset: 1000, sha }] });
+      assert.deepStrictEqual(b.map((c) => c.size), [1000, 1000], '完全没长度时按相邻 offset 差推算');
+      assert.strictEqual(vp.normalizeChunks({ chunks: [{ offset: 0, sha: 'zz' }] }).length, 0, 'sha 不是有效 hash 要丢弃');
+    });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });
       assert.deepStrictEqual(vp.parseRange('bytes=500-', 1000), { start: 500, end: 999, partial: true });
