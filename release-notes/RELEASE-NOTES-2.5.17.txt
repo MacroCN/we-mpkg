@@ -1,0 +1,27 @@
+we-mpkg 2.5.17
+==============
+
+这一版按真机验收反馈：图标已经 OK，剩下播放/方向/过渡三件事。
+
+1) 在线播放不再整页跳走，一律在当前页弹层里播
+   播放按钮本来是 preventDefault 后调 openPlayer，但 openPlayer 里留了一个兜底：
+   页面上找不到 #playerOverlay 就 location.href 跳到独立的 /player.html —— 一旦页面是老版本
+   （远端主机上还没更新的前端、或 WebView 里的旧缓存），看到的就是「点了整页跳过去」。
+   - 弹层改成按需创建：#playerOverlay / #playerFrame 缺失就当场建一个，播放永远留在当前页。
+   - 原生再加一道拦截：主页面被导航到 /player.html?id=… 时，不真跳，改调 window.WE_PLAYER.open
+     在当前页弹层里播（页面不支持时才放行一次真导航，不会点了没反应）。
+
+2) 全屏后按系统返回键，不再卡在横屏
+   返回键是原生转给主页 window.__androidBack，而主页那份以前直接 closePlayer()：
+   iframe 被拆成 about:blank，里面「退全屏 → setOrientation('default')」那段 JS 根本没机会执行，
+   Activity 就一直停在 SENSOR_LANDSCAPE。
+   - 返回键先交给 iframe 里的播放器：全屏时第一次返回只退全屏（同时解锁方向、退出沉浸式），
+     再按一次才关弹层。
+   - 关弹层和无路可退时，原生再兜一层 resetPlayerModes()：方向交还系统、退出沉浸式、取消常亮。
+
+3) 全屏恢复不再生硬
+   - 播放弹层出现/关闭都有过渡：淡入 + 轻微放大（220ms），关闭淡出（170ms），不再「啪」一下全屏黑。
+   - 小窗点「恢复大屏」时，小窗先放大淡出 170ms 再移除，同时主页弹层淡入，两边接得上。
+   - 进 / 出全屏时画面淡一下，配合系统转屏不那么硬切。
+
+安装：装新 APK 覆盖即可，不需要清数据。
