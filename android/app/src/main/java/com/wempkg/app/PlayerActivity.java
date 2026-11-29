@@ -19,6 +19,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Rational;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -94,6 +95,10 @@ public class PlayerActivity extends Activity {
     /** 顶部按钮 / 状态栏让位用的 UI 线程 */
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private boolean insetPolling;
+    /** 从顶部边缘往下滑唤出状态栏时，insets 可能不更新，这段窗口内按状态栏高度先让位 */
+    private long forcedInsetUntil;
+    private float edgeDownY;
+    private boolean edgeSwipeUsed;
     private Runnable barHideTask;
     private final Runnable insetPoll = new Runnable() {
         @Override
@@ -280,6 +285,16 @@ public class PlayerActivity extends Activity {
                 if (dragBrightness < 0f) dragBrightness = 1f;
                 AudioManager am2 = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                 dragVolume = am2 != null ? am2.getStreamVolume(AudioManager.STREAM_MUSIC) : baseVolume;
+                edgeDownY = ev.getY();
+                edgeSwipeUsed = false;
+            } else if (ev.getAction() == MotionEvent.ACTION_MOVE && !edgeSwipeUsed) {
+                // 从最上沿往下拖 = 叫状态栏。有些 ROM 这时 insets 还是 0，
+                // 就先按状态栏高度让位，等 insets/轮询 到位后再校正。
+                if (edgeDownY <= dp(14) && ev.getY() - edgeDownY > dp(24)) {
+                    edgeSwipeUsed = true;
+                    forcedInsetUntil = SystemClock.uptimeMillis() + 3000;
+                    applyStatusBarInsetFromWindow();
+                }
             }
             gestures.onTouchEvent(ev);
             if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_CANCEL) {
@@ -423,9 +438,12 @@ public class PlayerActivity extends Activity {
         int visible = visibleStatusBarPx();
         int target;
         if (visible > 0) {
-            target = Math.max(visible, statusBarDimenPx());
+            // 用系统报的真实高度（横屏状态栏比竖屏矮，不能拿资源值硬套）
+            target = visible;
             // 状态栏露出来后给它几秒展示时间，然后自动收回去、按钮也归位
             scheduleHideBars();
+        } else if (SystemClock.uptimeMillis() < forcedInsetUntil) {
+            target = statusBarDimenPx();
         } else {
             target = 0;
         }
@@ -643,11 +661,17 @@ public class PlayerActivity extends Activity {
                 WindowInsetsController c = getWindow().getInsetsController();
                 if (c != null) {
                     c.hide(WindowInsets.Type.systemBars());
-                    c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    // 关键：用「默认」而不是「临时浮层」。
+                    // 临时浮层是系统直接盖在窗口上、且不产生 insets 变化 ——
+                    // 那种状态下我们永远不知道状态栏露没露出来，横屏就会压住按钮。
+                    // 默认行为下滑出来后状态栏是常驻的、insets 会真正变化，按钮就能跟着让位；
+                    // 3 秒后我们再主动把它收回去。
+                    c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_DEFAULT);
                 }
             } else {
                 getWindow().getDecorView().setSystemUiVisibility(
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        // 非 STICKY：栏露出来会常驻并撑出真实 inset，我们才知道按钮该让位
+                        View.SYSTEM_UI_FLAG_IMMERSIVE
                                 | View.SYSTEM_UI_FLAG_FULLSCREEN
                                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
