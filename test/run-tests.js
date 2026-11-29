@@ -2658,6 +2658,27 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       const bg = src.slice(src.indexOf('async function bgVerify'), src.indexOf('/** 给页面用的状态摘要'));
       assert.ok(bg.includes('s.done.delete') && bg.includes('requestChunk'), '后台校验发现坏块要撤 done 再排队');
     });
+    test('播放器：全屏横竖屏、手势、44pt 触控目标、小窗精简控件', () => {
+      const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'player.js'), 'utf8');
+      const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'player.html'), 'utf8');
+      const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'style.css'), 'utf8');
+      const java = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
+        'com', 'wempkg', 'app', 'MainActivity.java'), 'utf8');
+
+      assert.ok(js.includes('enterFullscreen') && js.includes('bridge.setImmersive(true)'), '全屏要切到原生沉浸式');
+      assert.ok(js.includes('isPortraitVideo') && js.includes('bridge.setOrientation(want)'), '全屏要按视频比例锁横竖屏');
+      assert.ok(js.includes('DOUBLE_MS') && js.includes("seekBy(g.side === 'L' ? -10 : 10)"), '双击左退右进 10s');
+      assert.ok(js.includes('LONG_MS') && js.includes('video.playbackRate = 3'), '长按右侧 3× 倍速');
+      assert.ok(js.includes("g.side === 'L' ? 'bright' : 'vol'"), '左侧调亮度、右侧调音量');
+      assert.ok(js.includes('function toggleControls') && /function showControls[\s\S]{0,220}video\.pause\(\)/.test(js),
+        '单击切控件，且控件出现就暂停');
+      assert.ok(/\.pc-btn\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/.test(css), '触控目标不小于 44×44');
+      assert.ok(js.includes('enterMini') && html.includes('pm-bar') && html.includes('pm-expand'), '小窗/画中画要独立精简控件');
+      assert.ok(css.includes('.player-stage.is-fs') && css.includes('.player-stage.is-mini'), '全屏与小窗各有一套布局');
+      assert.ok(css.includes('env(safe-area-inset-left)'), '横屏控件要避开刘海/手势边缘');
+      assert.ok(java.includes('public void setImmersive(') && java.includes('public void setOrientation(')
+        && java.includes('public void keepScreenOn('), 'MainActivity 要提供沉浸式 / 方向 / 常亮三个桥');
+    });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });
       assert.deepStrictEqual(vp.parseRange('bytes=500-', 1000), { start: 500, end: 999, partial: true });

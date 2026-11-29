@@ -25,7 +25,7 @@
   document.documentElement.setAttribute('data-theme-mode', mode);
 })();
 </script>
-<link rel="stylesheet" href="/style.css?v=2.5.4" />
+<link rel="stylesheet" href="/style.css?v=2.5.5" />
 </head>
 <body class="player-page">
 
@@ -38,8 +38,51 @@
 </header>
 
 <main class="player-main">
-  <div class="player-stage">
-    <video id="p-video" playsinline controls preload="metadata"></video>
+  <!-- 小窗模式下顶住布局，避免主内容跳一下 -->
+  <div id="stage-ghost" class="player-stage-ghost hidden" aria-hidden="true"></div>
+
+  <div id="stage" class="player-stage">
+    <video id="p-video" playsinline webkit-playsinline x5-playsinline preload="metadata"></video>
+    <!-- 亮度遮罩：网页改不了系统亮度，用一层黑幕近似 -->
+    <div id="p-dim" class="player-dimmer" aria-hidden="true"></div>
+    <!-- 手势层：位于视频之上、控件之下 -->
+    <div id="p-touch" class="player-touch" aria-hidden="true"></div>
+
+    <!-- 大屏控件（全屏 / 普通模式共用一套） -->
+    <div id="p-ctrl" class="pc hidden">
+      <div class="pc-top">
+        <button id="pc-back" class="pc-btn" type="button" aria-label="返回">←</button>
+        <span id="pc-title" class="pc-title"></span>
+        <button id="pc-pip" class="pc-btn" type="button" aria-label="小窗播放">▣</button>
+      </div>
+      <div class="pc-mid">
+        <button id="pc-play" class="pc-btn pc-lg" type="button" aria-label="播放或暂停">▶</button>
+      </div>
+      <div class="pc-bot">
+        <span id="pc-cur" class="pc-time">0:00</span>
+        <input id="pc-seek" class="pc-seek" type="range" min="0" max="1000" step="1" value="0" aria-label="播放进度" />
+        <span id="pc-dur" class="pc-time">0:00</span>
+        <button id="pc-speed" class="pc-btn pc-chip" type="button" aria-label="播放速度">1.0×</button>
+        <button id="pc-full" class="pc-btn" type="button" aria-label="全屏">⛶</button>
+      </div>
+    </div>
+
+    <!-- 小窗 / 画中画模式的一整套精简控件 -->
+    <div id="pm-bar" class="pm-bar hidden">
+      <button id="pm-play" class="pc-btn" type="button" aria-label="播放或暂停">▶</button>
+      <span class="pm-gap"></span>
+      <button id="pm-expand" class="pc-btn" type="button" aria-label="恢复大屏">⤢</button>
+      <button id="pm-close" class="pc-btn" type="button" aria-label="退出小窗">✕</button>
+    </div>
+
+    <!-- 手势反馈 -->
+    <div id="pg-badge" class="pg-boost hidden">3× 倍速 · 松手结束</div>
+    <div id="pg-hud" class="pg-hud hidden">
+      <span id="pg-hud-text" class="pg-hud-text">音量</span>
+      <span class="pg-hud-track"><i id="pg-hud-fill" class="pg-hud-fill"></i></span>
+    </div>
+    <div id="pg-seek" class="pg-jump hidden">+10s</div>
+
     <div id="p-loading" class="player-overlay">
       <span class="player-spinner" aria-hidden="true"></span>
       <p id="p-loading-text">正在连接 Steam…</p>
@@ -56,10 +99,10 @@
   <div class="player-info">
     <div class="player-meter"><div id="p-bar" class="player-meter-fill"></div></div>
     <div id="p-status" class="player-status">—</div>
-    <p id="p-hint" class="player-hint">边下边播：播到哪下到哪，拖动进度条只补对应分块；完整看过一遍后会缓存在输出目录的 play 文件夹里。</p>
+    <p id="p-hint" class="player-hint">手势：单击切换控件（控件出现即暂停）；双击左/右半屏后退 / 前进 10 秒；长按右侧 3× 倍速；左侧上下滑调亮度，右侧上下滑调音量。</p>
   </div>
 </main>
 
-<script src="/player.js?v=2.5.4"></script>
+<script src="/player.js?v=2.5.5"></script>
 </body>
 </html>
