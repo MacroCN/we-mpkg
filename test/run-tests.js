@@ -2779,6 +2779,8 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         '状态栏露出时顶部按钮要跟着下移；平时不预留黑边（按状态栏可见高度动态让位）');
       assert.ok(playerAct.includes('toggleOrientation') && playerAct.includes('IconButton.BACK'),
         '播放页要有右上「横竖屏切换」和左上「返回」按钮');
+      assert.ok(playerAct.includes('syncTopBarVisibility') && playerAct.includes('ValueAnimator'),
+        '顶部按钮与渐变要跟随控件显隐，并且下移是平滑动画（改位移不改 margin）');
       assert.ok(appSrc.includes('openNativePlayerWithAudio'),
         '网页要把音轨兜底地址一起交给原生播放页');
       const vpAudioSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
