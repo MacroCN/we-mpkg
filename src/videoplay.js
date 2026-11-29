@@ -45,8 +45,23 @@ const READAHEAD_CHUNKS = 10;   // 播到某块时往后预取多少块（≈10MB
 const SEEK_AHEAD_CHUNKS = 32;  // 拖动进度条后一次预取多少块，大文件少回跳
 const IDLE_CLOSE_MS = 20 * 60 * 1000; // 会话闲置这么久就关文件句柄（磁盘状态留着；没下完的不算闲置）
 const SWEEP_MS = 5 * 60 * 1000;
+const OPEN_TIMEOUT_MS = 45 * 1000;    // 开播放会话（连 Steam + 取 manifest）最长等多久，超时给明确错误
+const DETAIL_TIMEOUT_MS = 12 * 1000;  // 单次「取壁纸详情」的等待上限：超了说明连接半死，重连再试一次
 
 const sessions = new Map();
+
+/** 给 promise 套超时，超时抛带 timeout 标记的错误（底层连接照旧跑，之后再点重试能复用） */
+function withTimeout(p, ms, msg) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(msg || 'timeout');
+      err.timeout = true;
+      reject(err);
+    }, ms);
+    p.then((v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); });
+  });
+}
 
 /**
  * 播放缓存放在输出目录旁边：<输出目录>/play/<条目 id>。
@@ -322,8 +337,18 @@ async function prepare(s) {
   if (!token || !token.refreshToken) throw needLoginError();
 
   const log = () => {};
-  const client = await packjob.getSharedClient(log);
-  const details = await steamjs.getPublishedFileDetails(client, [s.id]);
+  let client = await packjob.getSharedClient(log);
+  // 共享连接可能「半死」：socket 还在但不再回包（手机上切网最容易这样），
+  // 这时请求会一直挂着 —— 播放页就一直显示「正在连接 Steam」。超时就丢掉重连一次。
+  let details;
+  try {
+    details = await withTimeout(steamjs.getPublishedFileDetails(client, [s.id]), DETAIL_TIMEOUT_MS, '取壁纸详情超时');
+  } catch (e) {
+    if (!e.timeout) throw e;
+    try { packjob.resetSharedClient(); } catch { /* ignore */ }
+    client = await packjob.getSharedClient(log);
+    details = await withTimeout(steamjs.getPublishedFileDetails(client, [s.id]), DETAIL_TIMEOUT_MS, '取壁纸详情超时');
+  }
   const d = details && details[0];
   if (!d) throw new Error('条目不存在、不可见，或详情接口异常');
   s.title = s.title || d.title || '';
@@ -378,7 +403,8 @@ async function openSession(id) {
   s.state = 'opening';
   s.lastTouch = Date.now();
   sessions.set(key, s);
-  const opening = prepare(s)
+  const opening = withTimeout(prepare(s), OPEN_TIMEOUT_MS,
+    '连接 Steam 超时（网络或加速器问题），点重试再试一次')
     .then(() => {
       s.state = 'ready';
       s.opening = null;

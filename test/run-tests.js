@@ -2709,6 +2709,20 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(js.includes('needpermission') && js.includes('hasOverlayPermission'), '没权限时不关弹层，等授权回来自动开');
       const srv = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
       assert.ok(/ext === '\.html' \? 'no-store/.test(srv), 'index.html 不能被 WebView 缓存住，否则新弹层永远不生效');
+
+      // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
+      assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')
+        && appSrc.includes('frame.style.cssText'),
+        '弹层与 iframe 必须内联锁全屏，别退化成 300×150 小窗');
+      const pk = fs.readFileSync(path.join(__dirname, '..', 'src', 'packjob.js'), 'utf8');
+      assert.ok(pk.includes('connected === false') && pk.indexOf('connected === false') < pk.indexOf('sharedClient) return sharedClient'),
+        '共享 Steam 连接半死时要先自检丢弃');
+      const vpSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
+      assert.ok(vpSrc.includes('DETAIL_TIMEOUT_MS') && vpSrc.includes('resetSharedClient()'),
+        '取详情超时要丢掉旧连接重连一次');
+      assert.ok(vpSrc.includes('OPEN_TIMEOUT_MS') && vpSrc.includes('function withTimeout'),
+        '开播放会话要有总超时，不能一直「正在连接 Steam」');
+      assert.ok(js.includes('META_TIMEOUT_MS') && js.includes('T.slow'), '前端也要有超时与慢速提示');
     });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });

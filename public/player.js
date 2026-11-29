@@ -74,7 +74,7 @@
   // 从大屏切小窗 / 从小窗回大屏时带的播放位置（秒），0 表示从头播
   const resumeAt = Math.max(0, Math.floor(Number(qs.get('t')) || 0));
   // 拉 meta 的最长等待：超过就按「连不上 Steam」处理，别让加载圈无限转
-  const META_TIMEOUT_MS = 30000;
+  const META_TIMEOUT_MS = 52000;
 
   /** 给任意 promise 套一个超时，超时抛带 timeout 标记的错误 */
   function withTimeout(p, ms) {
@@ -720,7 +720,9 @@
   if (isOverlayMini) {
     mini = true;
     document.body.classList.add('is-overlay-mini');
-    $('p-ctrl').classList.add('hidden');
+    // 直接写内联样式兜底：极小的悬浮窗里绝不能再出现大屏控件
+    const big = $('p-ctrl');
+    if (big) big.style.display = 'none';
     $('pm-bar').classList.remove('hidden');
   }
 
