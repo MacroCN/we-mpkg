@@ -796,7 +796,102 @@ async function sweep() {
 const sweeper = setInterval(sweep, SWEEP_MS);
 if (sweeper.unref) sweeper.unref();
 
+// ---------- 音频兜底：视频里的音轨平台解不了时，用内置 ffmpeg 抽成 AAC ----------
+// 原生播放器（Media3）硬解失败会先回退软解；软解也解不了音轨时（少数 vorbis/opus/ac3 之类），
+// 客户端来要这一份「只含音轨」的 m4a，画面照常播、声音从这条流走。
+const audioJobs = new Map();
+
+/** 单文件按 Range 输出（音频兜底专用，内容已经在本地） */
+function serveFileRange(req, res, file, contentType) {
+  let st = null;
+  try { st = fs.statSync(file); } catch { /* ignore */ }
+  if (!st || !st.isFile() || st.size <= 0) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('Not Found');
+  }
+  const total = st.size;
+  const range = parseRange(req.headers.range, total);
+  if (range === 'bad') {
+    res.writeHead(416, { 'Content-Range': `bytes */${total}`, 'Accept-Ranges': 'bytes' });
+    return res.end();
+  }
+  const start = range ? range.start : 0;
+  const end = range ? range.end : total - 1;
+  const headers = {
+    'Content-Type': contentType,
+    'Content-Length': String(end - start + 1),
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=600',
+  };
+  if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
+  res.writeHead(range ? 206 : 200, headers);
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(file, { start, end })
+    .on('error', () => { try { res.destroy(); } catch { /* ignore */ } })
+    .pipe(res);
+}
+
+function startAudioJob(id, filePath, out) {
+  const done = () => audioJobs.delete(id);
+  audioJobs.set(id, true);
+  let cp = null;
+  try {
+    const ffmpeg = require('./video').findFfmpeg();
+    if (!ffmpeg) { done(); return; }
+    const tmp = `${out}.${Date.now()}.tmp`;
+    cp = require('child_process').spawn(ffmpeg, [
+      '-y', '-loglevel', 'error',
+      '-i', filePath,
+      '-vn', '-map', '0:a:0',
+      '-c:a', 'aac', '-b:a', '192k',
+      '-f', 'mp4', tmp,
+    ], { windowsHide: true });
+    cp.on('error', () => {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      done();
+    });
+    cp.on('close', (code) => {
+      try {
+        if (code === 0) fs.renameSync(tmp, out);
+        else fs.rmSync(tmp, { force: true });
+      } catch { /* ignore */ }
+      done();
+    });
+  } catch {
+    done();
+  }
+}
+
+/**
+ * GET /api/play/audio?id=…
+ * - 已经抽过：按 Range 直接给 m4a
+ * - 视频还没缓存完整 / 正在抽：202 + { preparing: true }，客户端过几秒再来
+ */
+async function serveAudioFallback(id, req, res) {
+  const s = await openSession(id);
+  s.lastTouch = Date.now();
+  const out = path.join(playDir(id), 'audio.m4a');
+  let ready = false;
+  try {
+    const st = fs.statSync(out);
+    ready = st.isFile() && st.size > 0;
+  } catch { ready = false; }
+  if (ready) return serveFileRange(req, res, out, 'audio/mp4');
+  const preparing = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  };
+  if (!s.complete) {
+    res.writeHead(202, preparing);
+    return res.end(JSON.stringify({ preparing: true, reason: 'cache-incomplete' }));
+  }
+  if (!audioJobs.has(id)) startAudioJob(id, s.filePath, out);
+  res.writeHead(202, preparing);
+  res.end(JSON.stringify({ preparing: true }));
+}
+
 module.exports = {
   openSession, getSession, serveMedia, metaOf, closeSession,
   pickVideoFile, parseRange, playDir, normalizeChunks,
+  serveAudioFallback,
 };

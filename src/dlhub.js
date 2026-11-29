@@ -783,6 +783,21 @@ function createServer({ hub, port = DEFAULT_PORT, host = '127.0.0.1', onShutdown
           return json(res, e.needLogin ? 401 : 502, { error: e.message, needLogin: !!e.needLogin });
         }
       }
+      if (pn === '/api/hub/play/audio' && (req.method === 'GET' || req.method === 'HEAD')) {
+        let id;
+        try { id = guard.assertItemId(u.searchParams.get('id')); } catch (e) { return json(res, 400, { error: e.message }); }
+        const vp = require('./videoplay');
+        try {
+          return await vp.serveAudioFallback(id, req, res);
+        } catch (e) {
+          if (!res.headersSent) {
+            res.writeHead(e.needLogin ? 401 : 502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            return res.end(JSON.stringify({ error: e.message, needLogin: !!e.needLogin }));
+          }
+          try { res.destroy(); } catch { /* ignore */ }
+          return;
+        }
+      }
       if (pn === '/api/hub/play/video' && (req.method === 'GET' || req.method === 'HEAD')) {
         let id;
         try { id = guard.assertItemId(u.searchParams.get('id')); } catch (e) { return json(res, 400, { error: e.message }); }

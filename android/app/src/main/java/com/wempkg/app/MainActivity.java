@@ -456,11 +456,25 @@ public class MainActivity extends Activity {
              */
             @android.webkit.JavascriptInterface
             public void openNativePlayer(String url, String at) {
+                openNativePlayerCore(url, at, null);
+            }
+
+            /**
+             * 同上，多给一个「音轨兜底」地址（/api/play/audio?id=…）：
+             * 平台解不了这条音轨时，原生页会把画面静音继续播，等 ffmpeg 抽好的 AAC 就绪后接上声音。
+             */
+            @android.webkit.JavascriptInterface
+            public void openNativePlayerWithAudio(String url, String at, String audio) {
+                openNativePlayerCore(url, at, audio);
+            }
+
+            private void openNativePlayerCore(String url, String at, String audio) {
                 if (!canUseBridge()) return;
                 if (url == null || url.trim().isEmpty()) return;
                 long t = 0;
                 try { t = (long) Double.parseDouble(String.valueOf(at).trim()); } catch (Exception ignore) { }
                 final String u = url.trim();
+                final String a = audio == null ? null : audio.trim();
                 final long pos = Math.max(0, t);
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
@@ -468,6 +482,7 @@ public class MainActivity extends Activity {
                             Intent i = new Intent(MainActivity.this, PlayerActivity.class);
                             i.putExtra("url", u);
                             i.putExtra("t", pos);
+                            if (a != null && !a.isEmpty()) i.putExtra("audio", a);
                             startActivity(i);
                         } catch (Exception e) {
                             status("✘ 打开原生播放器失败: " + e.getMessage());

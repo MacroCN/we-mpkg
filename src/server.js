@@ -562,6 +562,41 @@ const server = http.createServer(async (req, res) => {
         return res.end(`下载中心不可用：${e.message}`);
       }
     }
+    // 音频兜底：视频音轨平台解不了时，原生播放器来这里取「只含音轨」的 AAC。
+    // 下载中心侧用内置 ffmpeg 抽（视频还没缓存完就先回 202，客户端过几秒再来）。
+    if (pn === '/api/play/audio' && (req.method === 'GET' || req.method === 'HEAD')) {
+      let id;
+      try { id = guard.assertItemId(u.searchParams.get('id')); } catch (e) { return json(res, 400, { error: e.message }); }
+      try {
+        const h = await hub();
+        const headers = {};
+        for (const k of ['range', 'accept', 'user-agent']) {
+          if (req.headers[k]) headers[k] = req.headers[k];
+        }
+        const proxy = http.request({
+          host: '127.0.0.1', port: h.port,
+          path: `/api/hub/play/audio?id=${encodeURIComponent(id)}`,
+          method: req.method, headers,
+        }, (up) => {
+          const out = {};
+          for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control']) {
+            if (up.headers[k]) out[k.replace(/(^|-)(\w)/g, (m) => m.toUpperCase())] = up.headers[k];
+          }
+          res.writeHead(up.statusCode || 502, out);
+          up.pipe(res);
+        });
+        proxy.on('error', (e) => {
+          if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(`下载中心不可用：${e.message}`); }
+          else { try { res.destroy(); } catch { /* ignore */ } }
+        });
+        req.on('close', () => { try { proxy.destroy(); } catch { /* ignore */ } });
+        proxy.end();
+        return;
+      } catch (e) {
+        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end(`下载中心不可用：${e.message}`);
+      }
+    }
     // 任务事件流：主服务按 SSE 转发下载中心的 /api/hub/events，页面用 EventSource 订阅，
     // 不再每秒轮询 /api/jobs。hub 断开时流会结束，浏览器 EventSource 自动重连。
     if (pn === '/api/events' && req.method === 'GET') {
