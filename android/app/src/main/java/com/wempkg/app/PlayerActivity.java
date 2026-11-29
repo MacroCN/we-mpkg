@@ -117,6 +117,8 @@ public class PlayerActivity extends Activity {
     private int dragVolume = 0;
     /** 这次触摸是上下滑手势（不是点击）：结束时不把控件点出来 */
     private boolean gestureVertical;
+    /** 播放器控件当前是否可见（自己维护，用它实现单击显隐） */
+    private boolean controllerVisible = true;
     /** 「修改系统设置」权限只跳一次授权页 */
     private boolean writeSettingsAsked;
     /** 上一次真正写进系统的亮度值，避免同一值反复写 */
@@ -182,10 +184,15 @@ public class PlayerActivity extends Activity {
                 .setTrackSelector(trackSelector)
                 .build();
         view.setPlayer(player);
+        // 控件不再因为「碰一下画面」自动冒出来：只由我们自己的单击逻辑显隐，
+        // 这样上下滑调亮度/音量时就不会把控件点出来。
+        try { view.setControllerAutoShow(false); } catch (Throwable ignore) { /* 版本差异 */ }
         // 顶部按钮条 + 渐变底都跟着播放器控件一起显隐：控件收起时画面上不留任何压层
         try {
-            view.setControllerVisibilityListener((PlayerControlView.VisibilityListener) visibility ->
-                    syncTopBarVisibility(visibility == View.VISIBLE));
+            view.setControllerVisibilityListener((PlayerControlView.VisibilityListener) visibility -> {
+                controllerVisible = visibility == View.VISIBLE;
+                syncTopBarVisibility(controllerVisible);
+            });
         } catch (Throwable ignore) { /* 版本差异，忽略 */ }
         player.addListener(new Player.Listener() {
             @Override
@@ -251,6 +258,16 @@ public class PlayerActivity extends Activity {
                 if (player == null) return;
                 player.setPlaybackSpeed(LONG_PRESS_SPEED);
                 showHud("3× 倍速");
+            }
+
+            @Override
+            public boolean onSingleTapConfirmed(MotionEvent e) {
+                // 单击显隐控件由我们自己实现（PlayerView 的自动显隐已关掉，
+                // 否则上下滑那一下松手也会被当成单击把控件弹出来）
+                if (view == null) return false;
+                if (controllerVisible) view.hideController();
+                else view.showController();
+                return true;
             }
 
             @Override
@@ -766,6 +783,34 @@ public class PlayerActivity extends Activity {
             topBar.setAlpha(inPip ? 0f : 1f);
             topBar.setVisibility(inPip ? View.GONE : View.VISIBLE);
         }
+    }
+
+    /**
+     * 上下滑是手势，不是点击：抬手那一下必须吞掉，否则播放器控件会把它当成单击把控件弹出来。
+     * 这里在窗口层直接拦 ACTION_UP / ACTION_CANCEL，并给下层补一个 CANCEL，
+     * 让控件既不残留按下态、也不会被点亮。
+     */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            gestureVertical = false;
+        } else if (gestureVertical && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            gestureVertical = false;
+            if (player != null && player.getPlaybackParameters().speed != 1f) {
+                player.setPlaybackSpeed(1f);
+            }
+            if (view != null) {
+                try { view.hideController(); } catch (Throwable ignore) { /* ignore */ }
+            }
+            hideHudSoon();
+            MotionEvent cancelEvent = MotionEvent.obtain(ev);
+            cancelEvent.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancelEvent);
+            cancelEvent.recycle();
+            return true;
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     @Override
