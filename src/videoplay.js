@@ -24,6 +24,7 @@
  * 所以这里不自己 connect，一律借用下载中心进程里的共享 client（packjob.getSharedClient）。
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const fsp = require('fs').promises;
 const path = require('path');
@@ -219,6 +220,11 @@ function mimeOf(fileRel) {
   return MIME[path.extname(String(fileRel || '').toLowerCase())] || 'video/mp4';
 }
 
+/** 分块的 sha1（manifest 里给的就是 sha1，40 位 hex） */
+function sha1Of(buf) {
+  return crypto.createHash('sha1').update(buf).digest('hex');
+}
+
 function needLoginError() {
   const e = new Error('还没有登录 Steam：在线播放要先用你的账号取内容，请先在设置里登录（或导入 Steam 凭据）');
   e.needLogin = true;
@@ -257,6 +263,7 @@ async function setupFromFile(s, file, manifestId, servers, client) {
   s.chunks = chunks;
   s.manifestId = String(manifestId);
   s.done = new Set();
+  s.verified = new Set();
   s.bytesDone = 0;
   s.complete = false;
   s.client = client;
@@ -284,6 +291,8 @@ async function hydrateFromMeta(s, meta) {
   s.title = meta.title || s.title;
   s.preview = meta.preview || s.preview;
   s.done = new Set((meta.done || []).map(String));
+  // 磁盘上这些块的成色未知（可能是杀进程/断电留下的），播放时再逐个校验
+  s.verified = new Set();
   s.bytesDone = s.chunks.filter((c) => s.done.has(String(c.offset))).reduce((n, c) => n + c.size, 0);
   s.complete = s.done.size >= s.chunks.length;
   if (!valid) { s.done = new Set(); s.bytesDone = 0; s.complete = false; }
@@ -356,13 +365,14 @@ async function openSession(id) {
 
   const s = cur || {
     id: key, state: 'opening', title: '', preview: '', size: 0,
-    chunks: [], done: new Set(), inflight: new Map(), pend: new Map(), bytesDone: 0,
+    chunks: [], done: new Set(), verified: new Set(), inflight: new Map(), pend: new Map(), bytesDone: 0,
     activeFg: 0, activeBg: 0, pumping: false,
     complete: false, fh: null, lastTouch: Date.now(),
   };
   // 老会话（同进程复用）也补齐调度字段
   if (!s.pend) s.pend = new Map();
   if (!s.inflight) s.inflight = new Map();
+  if (!s.verified) s.verified = new Set();
   if (!s.activeFg) s.activeFg = 0;
   if (!s.activeBg) s.activeBg = 0;
   s.state = 'opening';
@@ -374,6 +384,8 @@ async function openSession(id) {
       s.opening = null;
       // 一就绪就开始后台全量缓存：不占前台带宽，但播完这遍文件就齐了
       enqueueFullCache(s);
+      // 已经「整份缓存」的老文件也要过一遍 sha：坏块剔掉重新下，别让花屏留在盘上
+      if (s.complete) bgVerify(s);
       return s;
     })
     .catch((e) => {
@@ -463,6 +475,7 @@ function runJob(s, job) {
       if (!s.fh) s.fh = await fsp.open(s.filePath, 'r+');
       await s.fh.write(data, 0, data.length, chunk.offset);
       s.done.add(key);
+      s.verified.add(key);   // downloadChunk 已校验过 sha，从磁盘再读时不用重复算
       s.bytesDone += chunk.size;
       if (s.done.size >= s.chunks.length) {
         s.complete = true;
@@ -558,6 +571,20 @@ function downloadChunk(s, chunk) {
           if (tries < CHUNK_RETRY) return attempt();
           return reject(err);
         }
+        // 弱网下 CDN 偶尔会给回一段残缺数据：sha 对不上就当这次失败，换节点重来。
+        // 不做这一步的话脏块会写进稀疏文件并被记成 done，之后每次播放都在同一处花屏。
+        if (!data || !data.length) {
+          if (s.picker) s.picker.fail(server);
+          tries += 1;
+          if (tries < CHUNK_RETRY) return attempt();
+          return reject(new Error('内容分块为空'));
+        }
+        if (chunk.sha && sha1Of(data) !== chunk.sha) {
+          if (s.picker) s.picker.fail(server);
+          tries += 1;
+          if (tries < CHUNK_RETRY) return attempt();
+          return reject(new Error('内容分块校验失败（CDN 返回的数据不完整）'));
+        }
         resolve(data);
       });
     };
@@ -591,18 +618,49 @@ async function streamRange(s, res, start, end, isClosed) {
   while (pos <= end && !isClosed()) {
     const c = s.chunks[idx];
     if (!c) break;
-    if (!s.done.has(String(c.offset))) await ensureChunk(s, c, 1);
+    const key = String(c.offset);
+    if (!s.done.has(key)) await ensureChunk(s, c, 1);
     prefetch(s, idx + 1, READAHEAD_CHUNKS, 1);
-    const from = Math.max(pos, c.offset);
-    const to = Math.min(end, c.offset + c.size - 1);
+    const chunkBuf = await readChunkVerified(s, c);
+    if (isClosed()) return;
+    // 在整块里切出这一小段：播放器常按 64KB 一个 Range 来要，但读盘按整块更划算
+    const from = Math.max(pos, c.offset) - c.offset;
+    const to = Math.min(end, c.offset + c.size - 1) - c.offset;
     if (to >= from) {
-      const buf = await readAt(s, from, to - from + 1);
-      if (isClosed()) return;
-      if (!res.write(buf)) await drain(res);
-      pos = to + 1;
+      if (!res.write(chunkBuf.subarray(from, to + 1))) await drain(res);
+      pos = c.offset + to + 1;
     }
     idx += 1;
   }
+}
+
+/**
+ * 读一整块并校验 sha。
+ *
+ * 磁盘上已有的块（上次没下完 / 来自 2.5.0 的老缓存）不一定可信：
+ * 进程被杀、断电、CDN 给过脏数据都可能留下坏块。这里读一次、算一次 sha，
+ * 对不上就把这块从 done 里剔掉重新下 —— 代价是每块多一次 sha1（1MB 约几毫秒），
+ * 换来的是「宁可慢一点，也不把人卡在花屏上」。
+ */
+async function readChunkVerified(s, c) {
+  const key = String(c.offset);
+  let buf = await readAt(s, c.offset, c.size);
+  if (s.verified.has(key)) return buf;
+  if (buf.length === c.size && sha1Of(buf) === c.sha) {
+    s.verified.add(key);
+    return buf;
+  }
+  // 坏块：抹掉重新拉
+  s.done.delete(key);
+  s.bytesDone = Math.max(0, s.bytesDone - c.size);
+  saveSoon(s);
+  await ensureChunk(s, c, 1);
+  buf = await readAt(s, c.offset, c.size);
+  if (buf.length === c.size && sha1Of(buf) === c.sha) {
+    s.verified.add(key);
+    return buf;
+  }
+  throw new Error('内容分块反复校验失败，当前网络给回的数据不可信');
 }
 
 /** 响应一个媒体请求（支持 Range / HEAD，边下边播的核心入口） */
@@ -645,6 +703,30 @@ async function serveMedia(id, req, res) {
     if (!closed) {
       try { res.destroy(); } catch { /* ignore */ }
     }
+  }
+}
+
+/** 后台把整份缓存过的文件逐块校验一遍；发现坏块就剔掉重新下 */
+async function bgVerify(s) {
+  if (s.verifying) return;
+  s.verifying = true;
+  try {
+    for (const c of s.chunks.slice()) {
+      if (!sessions.has(s.id)) return; // 会话被关了就别继续读盘
+      const key = String(c.offset);
+      if (s.verified.has(key) || !s.done.has(key)) continue;
+      let buf;
+      try { buf = await readAt(s, c.offset, c.size); } catch { return; }
+      if (buf.length === c.size && sha1Of(buf) === c.sha) { s.verified.add(key); continue; }
+      // 坏块：撤销 done，重新排队；这时 complete 也要退回去，UI 才显示「后台缓存中」
+      s.done.delete(key);
+      s.bytesDone = Math.max(0, s.bytesDone - c.size);
+      s.complete = false;
+      saveSoon(s);
+      requestChunk(s, c, 0).catch(() => {});
+    }
+  } finally {
+    s.verifying = false;
   }
 }
 
