@@ -2768,7 +2768,10 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         '音轨平台解不了时要走 FFmpeg 音频兜底，不能直接报错退出');
       assert.ok(playerAct.includes('GestureDetector') && playerAct.includes('SEEK_STEP_MS')
         && playerAct.includes('LONG_PRESS_SPEED'),
-        '原生播放页要搬网页手势：双击左右 ±10 秒、长按 3×、左右滑调亮度音量');
+        '原生播放页要搬网页手势：双击左右 ±10 秒、长按 3×、上下滑调亮度音量');
+      assert.ok(playerAct.includes('dyTotal') && playerAct.includes('view.getHeight()')
+        && playerAct.includes('"亮度 "') && playerAct.includes('"音量 "'),
+        '加减音量和亮度要用纵向滑动，并按当前 view 尺寸判定（横竖屏跟着视频方向走）');
       assert.ok(playerAct.includes('enterPip()') && playerAct.includes('小窗'),
         '原生播放页要有显式的「切小窗」按钮，不能只靠按 Home 自动进 PiP');
       assert.ok(appSrc.includes('openNativePlayerWithAudio'),
