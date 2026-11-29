@@ -35,8 +35,25 @@ const SWEEP_MS = 5 * 60 * 1000;
 
 const sessions = new Map();
 
+/**
+ * 播放缓存放在输出目录旁边：<输出目录>/play/<条目 id>。
+ * 和 mpkg 成品同一块地方，用户在文件管理器里能直接看到、整个删掉；
+ * 换输出目录时缓存也跟着走（OUTPUT_DIR 是运行时读的，不是启动时算死的）。
+ */
 function playDir(id) {
-  return path.join(config.CACHE_DIR, 'play', String(id));
+  return path.join(config.OUTPUT_DIR, 'play', String(id));
+}
+
+/** 2.5.0/2.5.1 的缓存在 .cache/play，首次访问时挪过去；跨盘 rename 失败就放弃（重新拉） */
+function adoptLegacy(s, dir) {
+  const legacy = path.join(config.CACHE_DIR, 'play', String(s.id));
+  if (fs.existsSync(dir) || !fs.existsSync(legacy)) return;
+  try {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.renameSync(legacy, dir);
+  } catch {
+    try { fs.cpSync(legacy, dir, { recursive: true }); } catch { /* 忽略：当作没缓存 */ }
+  }
 }
 
 function metaPath(dir) {
@@ -269,6 +286,7 @@ async function hydrateFromMeta(s, meta) {
 
 async function prepare(s) {
   const dir = playDir(s.id);
+  adoptLegacy(s, dir);
   fs.mkdirSync(dir, { recursive: true });
   const meta = readMeta(dir);
   if (meta) {
