@@ -2718,10 +2718,10 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(!pk.includes('connected === false') && pk.includes('if (sharedClient) return sharedClient'),
         '共享连接不做 connected 自检：慢连接要直接复用，别把还在工作的连接误判成半死丢掉');
       const vpSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
-      assert.ok(!vpSrc.includes('DETAIL_TIMEOUT_MS') && !vpSrc.includes('resetSharedClient()'),
-        '取详情不设短超时、不重连：手机+VPN 下取详情慢是常态，短超时会误杀连接导致一直「正在连接 Steam」');
+      assert.ok(vpSrc.includes('DETAIL_TIMEOUT_MS') && vpSrc.includes('resetSharedClient()'),
+        '取详情要有 30s 超时：CM 连接半死（socket 在但不回包）会一直卡「正在连接 Steam」，超时后重连再试一次');
       assert.ok(vpSrc.includes('OPEN_TIMEOUT_MS') && vpSrc.includes('function withTimeout'),
-        '开播放会话要有总超时（放宽到 60s），真卡死才报错，不能无限转圈');
+        '开播放会话要有总超时兜底，不能无限转圈');
       assert.ok(js.includes('META_TIMEOUT_MS') && js.includes('T.slow'), '前端也要有超时与慢速提示');
 
       // 2.5.13：取消弹层背景（透明遮罩，播放器卡片直接浮在主页上）；小窗整体拖拽去拖拽条
@@ -2740,6 +2740,12 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         '小窗模式要禁用手势（双击/长按/左右滑/单击切控件），避免和拖拽抢触控');
       assert.ok(html.includes('pm-play') && html.includes('pm-expand') && html.includes('pm-close'),
         '小窗只保留暂停 / 恢复全屏 / 关闭三个按钮');
+
+      // 2.5.14：小窗 viewport 固定窗口宽（去掉 overview 缩放，避免视频周围黑边）
+      assert.ok(html.includes('width=220, initial-scale=1, maximum-scale=1, user-scalable=no'),
+        '小窗要把 viewport 固定成窗口宽 220，否则按屏幕宽布局会在视频周围留黑边');
+      assert.ok(java.includes('setUseWideViewPort(true)') && html.includes('width=220, initial-scale=1'),
+        '小窗 viewport 固定窗口宽 220，配合 useWideViewPort 让固定 viewport 生效、无缩放无黑边');
     });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });

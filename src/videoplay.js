@@ -45,7 +45,8 @@ const READAHEAD_CHUNKS = 10;   // 播到某块时往后预取多少块（≈10MB
 const SEEK_AHEAD_CHUNKS = 32;  // 拖动进度条后一次预取多少块，大文件少回跳
 const IDLE_CLOSE_MS = 20 * 60 * 1000; // 会话闲置这么久就关文件句柄（磁盘状态留着；没下完的不算闲置）
 const SWEEP_MS = 5 * 60 * 1000;
-const OPEN_TIMEOUT_MS = 60 * 1000;    // 开播放会话（连 Steam + 取 manifest）的总超时：慢连接能等到，真卡死才报错
+const OPEN_TIMEOUT_MS = 100 * 1000;   // 开播放会话总超时：覆盖「取详情 30s + 重连 30s + 再取 30s」+ 余量
+const DETAIL_TIMEOUT_MS = 30 * 1000;  // 单次取壁纸详情超时：Steam 正常 <30s，超了说明 CM 连接半死（socket 还在但不回包）
 
 const sessions = new Map();
 
@@ -336,11 +337,19 @@ async function prepare(s) {
   if (!token || !token.refreshToken) throw needLoginError();
 
   const log = () => {};
-  // 直接用共享连接取详情。手机 + VPN 下这条请求慢是常态（几秒到几十秒都可能），
-  // 不设短超时，否则慢连接会被误判成「半死」、把正在下载的共享连接也一起丢掉。
-  // 真要卡死由 openSession 的总超时兜底。
-  const client = await packjob.getSharedClient(log);
-  const details = await steamjs.getPublishedFileDetails(client, [s.id]);
+  // 用共享连接取详情。这里设一个宽松的 30s 超时：Steam 正常响应远快于这个，
+  // 但手机上切网（Wi-Fi↔5G↔VPN）容易让 CM 连接「半死」——socket 还在、请求却一直不回包，
+  // 之前无超时就会卡死在「正在连接 Steam」。超时就主动断开重连、再试一次。
+  let client = await packjob.getSharedClient(log);
+  let details;
+  try {
+    details = await withTimeout(steamjs.getPublishedFileDetails(client, [s.id]), DETAIL_TIMEOUT_MS, '取壁纸详情超时');
+  } catch (e) {
+    if (!e.timeout) throw e;
+    try { packjob.resetSharedClient(); } catch { /* ignore */ }
+    client = await packjob.getSharedClient(log);
+    details = await withTimeout(steamjs.getPublishedFileDetails(client, [s.id]), DETAIL_TIMEOUT_MS, '取壁纸详情超时');
+  }
   const d = details && details[0];
   if (!d) throw new Error('条目不存在、不可见，或详情接口异常');
   s.title = s.title || d.title || '';
