@@ -122,24 +122,26 @@ public class PlayerActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         // 顶部悬浮按钮条：左上返回、右上「横竖屏切换 + 小窗」。
-        // 它不跟着状态栏走位（这里会被系统栏盖住），所以状态栏露头时由 insets 回调把它整体往下推。
+        // 全屏时状态栏是靠滑动手势「临时浮层」显示的，那种临时栏不会触发 insets 变化回调，
+        // 所以不能只靠 insets：这里直接把状态栏那一条高度常驻留出来，按钮永远在它下面。
         topBar = buildTopBar();
         root.addView(topBar, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         root.setClipChildren(false);
         setContentView(root);
         topBar.bringToFront();
+        updateTopBarInset(statusBarInsetPx());
 
-        // 全屏时状态栏/导航栏是隐藏的；用户从边缘滑出来（系统 temporarily 显示）时，
-        // insets 会变，顶部按钮跟着往下让开，等系统栏自己再隐藏回去，按钮也归位。
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top;
             if (Build.VERSION.SDK_INT >= 30) {
-                top = insets.getInsets(WindowInsets.Type.statusBars()).top;
+                // ignoringVisibility：状态栏隐藏时也给真实高度，免得回调把按钮又抬回被遮挡的位置
+                top = insets.getInsetsIgnoringVisibility(
+                        WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
             } else {
-                top = insets.getSystemWindowInsetTop();
+                top = Math.max(insets.getSystemWindowInsetTop(), statusBarDimenPx());
             }
-            updateTopBarInset(top);
+            updateTopBarInset(Math.max(top, statusBarDimenPx()));
             return insets;
         });
         root.requestApplyInsets();
@@ -359,6 +361,49 @@ public class PlayerActivity extends Activity {
         bar.addView(pip, pipLp);
 
         return bar;
+    }
+
+    /** 系统状态栏的条状高度（隐藏时也取得到真实值） */
+    private int statusBarDimenPx() {
+        try {
+            int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (id > 0) {
+                int h = getResources().getDimensionPixelSize(id);
+                if (h > 0) return h;
+            }
+        } catch (Throwable ignore) { /* ignore */ }
+        return dp(24);
+    }
+
+    /**
+     * 状态栏（含刘海）占掉的高度。
+     * 沉浸式全屏下状态栏是「滑出来才显示的临时浮层」，不会触发 insets 变化，
+     * 所以按钮条按这个高度常驻让位，怎么滑都压不到。
+     */
+    private int statusBarInsetPx() {
+        int dimen = statusBarDimenPx();
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                WindowInsets ins = getWindowManager().getCurrentWindowMetrics().getWindowInsets();
+                int h = ins.getInsetsIgnoringVisibility(
+                        WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
+                if (h > 0) return h;
+            } catch (Throwable ignore) { /* 用资源兜底 */ }
+        } else {
+            try {
+                int h = getWindow().getDecorView().getRootWindowInsets().getSystemWindowInsetTop();
+                if (h > 0) return h;
+            } catch (Throwable ignore) { /* 用资源兜底 */ }
+        }
+        return dimen;
+    }
+
+    /** 横竖屏切换后状态栏高度会变，重新让一次位 */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateTopBarInset(statusBarInsetPx());
+        applyImmersive();
     }
 
     /** 状态栏露出多少，就把整条顶部按钮往下推多少（系统栏再藏回去时自动归位） */
