@@ -2650,6 +2650,14 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       const vp = require('../src/videoplay');
       assert.ok(vp.metaOf.toString().includes('caching'), 'meta 要能告诉页面后台还在不在缓存');
     });
+    test('分块 sha 校验：下的时候查，读盘的时候再查，坏块剔掉重下', () => {
+      const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
+      assert.ok(/function sha1Of\(/.test(src) && src.includes("createHash('sha1')"), '要按 manifest 的 sha1 校验');
+      assert.ok(src.includes('内容分块校验失败'), '下载时 sha 对不上要换节点重试，不能直接写盘');
+      assert.ok(src.includes('readChunkVerified'), '播的时候要读整块校验，发现坏块剔掉重下');
+      const bg = src.slice(src.indexOf('async function bgVerify'), src.indexOf('/** 给页面用的状态摘要'));
+      assert.ok(bg.includes('s.done.delete') && bg.includes('requestChunk'), '后台校验发现坏块要撤 done 再排队');
+    });
     test('parseRange：整段 / 开区间 / 后缀 / 越界 / 非法', () => {
       assert.deepStrictEqual(vp.parseRange('bytes=0-99', 1000), { start: 0, end: 99, partial: true });
       assert.deepStrictEqual(vp.parseRange('bytes=500-', 1000), { start: 500, end: 999, partial: true });
