@@ -19,7 +19,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.util.Rational;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -95,7 +94,6 @@ public class PlayerActivity extends Activity {
     /** 顶部按钮 / 状态栏让位用的 UI 线程 */
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private boolean insetPolling;
-    private long forcedInsetUntil;
     private Runnable barHideTask;
     private final Runnable insetPoll = new Runnable() {
         @Override
@@ -282,8 +280,6 @@ public class PlayerActivity extends Activity {
                 if (dragBrightness < 0f) dragBrightness = 1f;
                 AudioManager am2 = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                 dragVolume = am2 != null ? am2.getStreamVolume(AudioManager.STREAM_MUSIC) : baseVolume;
-                // 从最顶上开始按：很可能是要把状态栏滑出来，先让位，不等系统通知
-                preemptStatusBarSwipe(ev.getY());
             }
             gestures.onTouchEvent(ev);
             if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_CANCEL) {
@@ -419,8 +415,6 @@ public class PlayerActivity extends Activity {
                 if (h > 0) return h;
             }
         } catch (Throwable ignore) { /* ignore */ }
-        // insets 不可信的 ROM：刚刚从顶部边缘按/划过，就认为状态栏已经被叫出来了
-        if (SystemClock.uptimeMillis() < forcedInsetUntil) return statusBarDimenPx();
         return 0;
     }
 
@@ -430,12 +424,8 @@ public class PlayerActivity extends Activity {
         int target;
         if (visible > 0) {
             target = Math.max(visible, statusBarDimenPx());
-            // 状态栏既然露出来了，按钮条也得露出来（否则用户没法点返回/切方向）
-            syncTopBarVisibility(true);
             // 状态栏露出来后给它几秒展示时间，然后自动收回去、按钮也归位
             scheduleHideBars();
-        } else if (SystemClock.uptimeMillis() < forcedInsetUntil) {
-            target = statusBarDimenPx();
         } else {
             target = 0;
         }
@@ -470,18 +460,10 @@ public class PlayerActivity extends Activity {
         uiHandler.removeCallbacks(insetPoll);
     }
 
-    /** 顶上边缘一按/一滑，多半是用户要把状态栏叫出来：先让位，别等系统通知 */
-    private void preemptStatusBarSwipe(float y) {
-        if (y > statusBarDimenPx() * 1.6f) return;
-        forcedInsetUntil = SystemClock.uptimeMillis() + 3500;
-        applyStatusBarInsetFromWindow();
-    }
-
     /** 横竖屏切换后状态栏高度会变，重新让一次位 */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        forcedInsetUntil = 0;
         applyStatusBarInsetFromWindow();
         applyImmersive();
     }
@@ -495,11 +477,8 @@ public class PlayerActivity extends Activity {
         }
         float from = barOffsetPx;
         float to = topPx;
-        if (Math.abs(from - to) < 0.5f) {
-            barOffsetPx = to;
-            applyBarTransform();
-            return;
-        }
+        // 2dp 以内当同一档，别让轮询把按钮来回抖
+        if (Math.abs(from - to) < dp(2)) return;
         // 用位移而不是改 margin/layout：不触发重新布局，滑出状态栏时按钮是"浮"下去的，不会一跳
         ValueAnimator anim = ValueAnimator.ofFloat(from, to);
         anim.setDuration(220);
@@ -513,13 +492,13 @@ public class PlayerActivity extends Activity {
         anim.start();
     }
 
-    /** 把「状态栏让位位移」和「控件显隐」合成一个最终位移 */
+    /** 把「状态栏让位位移」落到视图上（显隐只看 alpha，不再叠加位移，避免同一段动画做两遍） */
     private void applyBarTransform() {
         if (topBar == null) return;
-        topBar.setTranslationY(barOffsetPx + (barShown ? 0f : -dp(18)));
+        topBar.setTranslationY(barOffsetPx);
     }
 
-    /** 控件显隐跟着播放器自己的控件走：一起淡入淡出，不留一条常驻的渐变带 */
+    /** 控件显隐只跟播放器自己的控件走：一起淡入淡出，不留一条常驻的渐变带 */
     private void syncTopBarVisibility(boolean shown) {
         if (barShown == shown) return;
         barShown = shown;
@@ -528,19 +507,17 @@ public class PlayerActivity extends Activity {
         if (shown) {
             topBar.setVisibility(View.VISIBLE);
             topBar.setAlpha(0f);
-            topBar.setTranslationY(barOffsetPx - dp(18));
+            topBar.setTranslationY(barOffsetPx);
             topBar.animate()
                     .setDuration(200)
                     .setInterpolator(new DecelerateInterpolator())
                     .alpha(1f)
-                    .translationY(barOffsetPx)
                     .start();
         } else {
             topBar.animate()
                     .setDuration(180)
                     .setInterpolator(new DecelerateInterpolator())
                     .alpha(0f)
-                    .translationY(barOffsetPx - dp(18))
                     .withEndAction(() -> {
                         // INVISIBLE 才真正让触摸穿透回播放器，否则整条顶部手感是死的
                         if (topBar != null && !barShown) topBar.setVisibility(View.INVISIBLE);
