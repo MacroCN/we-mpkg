@@ -72,6 +72,7 @@ public class PlayerActivity extends Activity {
     private GestureDetector gestures;
 
     private String audioUrl;
+    private boolean controllerVisible = true;
     private boolean audioFallbackStarted;
     private boolean audioDisabled;
     private int audioPollTries;
@@ -165,7 +166,7 @@ public class PlayerActivity extends Activity {
     private void applyGestures() {
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         if (am != null) baseVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-        baseBrightness = getWindow().getAttributes().brightness;
+        baseBrightness = getWindow().getAttributes().screenBrightness;
 
         gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
@@ -174,8 +175,8 @@ public class PlayerActivity extends Activity {
             @Override
             public boolean onSingleTapConfirmed(MotionEvent e) {
                 if (view != null) {
-                    if (view.isControllerVisible()) view.hideController();
-                    else view.showController();
+                    if (controllerVisible) { view.hideController(); controllerVisible = false; }
+                    else { view.showController(); controllerVisible = true; }
                 }
                 return true;
             }
@@ -222,8 +223,8 @@ public class PlayerActivity extends Activity {
                 }
                 try {
                     WindowManager.LayoutParams attrs = getWindow().getAttributes();
-                    if (attrs.brightness >= 0f && attrs.brightness != baseBrightness) {
-                        attrs.brightness = baseBrightness < 0f ? 1f : baseBrightness;
+                    if (attrs.screenBrightness >= 0f && attrs.screenBrightness != baseBrightness) {
+                        attrs.screenBrightness = baseBrightness < 0f ? 1f : baseBrightness;
                         getWindow().setAttributes(attrs);
                     }
                 } catch (Throwable ignore) { /* ignore */ }
@@ -235,9 +236,9 @@ public class PlayerActivity extends Activity {
     private void adjustBrightness(float ratio) {
         try {
             WindowManager.LayoutParams attrs = getWindow().getAttributes();
-            float base = attrs.brightness >= 0f ? attrs.brightness : 1f;
+            float base = attrs.screenBrightness >= 0f ? attrs.screenBrightness : 1f;
             float next = Math.max(0.05f, Math.min(1f, base - ratio));
-            attrs.brightness = next;
+            attrs.screenBrightness = next;
             getWindow().setAttributes(attrs);
         } catch (Throwable ignore) { /* ignore */ }
     }
@@ -360,7 +361,7 @@ public class PlayerActivity extends Activity {
             audioDisabled = true;
             if (trackSelector != null) {
                 trackSelector.setParameters(trackSelector.buildUponParameters()
-                        .setTrackTypeDisabled(C.AUDIO, true));
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true));
             }
             player.setVolume(0f);
             player.prepare();
