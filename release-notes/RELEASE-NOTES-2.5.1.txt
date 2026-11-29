@@ -1,0 +1,15 @@
+we-mpkg 2.5.1（versionCode 72）
+
+修复：视频壁纸点「在线播放」报「manifest 里这个视频没有可下载的分块」
+- 原因：Steam 内容 manifest 的分块结构里没有 `size` 字段，块长度叫 `cb_original`
+  （有时是 `cb_compressed`，protobufjs 解码后可能是 cbOriginal 也可能保留 `cb_original`）。
+  2.5.0 只按 `size` 判断，结果每个分块都被当成 0 字节滤掉，整份 manifest 变成「没有分块」。
+- 现在按 cb_original / cb_original / cb_compressed / cb_compressed 依次取长度，
+  数字字段同时兼容 number / 数字字符串 / protobufjs Long；
+  万一某个 manifest 根本不写逐块长度，就用相邻 offset 的差推算，最后一块补到文件末尾；
+  sha 同时兼容 40 位 hex、base64 与 Buffer 三种形态。
+- 其余行为不变：仍然是按 Range 只拉需要的分块，边下边播。
+
+测试
+- 新增守卫：cb_original / cbOriginal 两种字段名、缺长度时按 offset 推算、非法 sha 丢弃。
+- 全量 150 通过 / 0 失败 / 1 跳过。

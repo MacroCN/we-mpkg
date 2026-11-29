@@ -51,6 +51,61 @@ function isDirEntry(f) {
   return (parseInt(f && f.flags, 10) || 0) & 64;
 }
 
+/** protobuf 的数字字段可能是 number / 数字字符串 / Long，统一转成 number */
+function num(v) {
+  if (v == null) return 0;
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string') return parseInt(v, 10) || 0;
+  if (typeof v === 'object') {
+    if (typeof v.toNumber === 'function') return v.toNumber();
+    if ('low' in v) return (v.low >>> 0) + (v.high || 0) * 4294967296;
+  }
+  return parseInt(String(v), 10) || 0;
+}
+
+/** 分块 sha 统一成 40 位小写 hex（protobuf 里 bytes 出来可能是 Buffer 或 base64） */
+function shaHex(v) {
+  if (Buffer.isBuffer(v)) return v.length === 20 ? v.toString('hex') : '';
+  const s = String(v == null ? '' : v);
+  if (/^[0-9a-f]{40}$/i.test(s)) return s.toLowerCase();
+  if (s.length >= 20 && /^[A-Za-z0-9+/=]+$/.test(s)) {
+    const b = Buffer.from(s, 'base64');
+    if (b.length === 20) return b.toString('hex');
+  }
+  return '';
+}
+
+/**
+ * 把 manifest 里的文件分块规整成 {offset, size, sha}。
+ *
+ * 注意字段名：Steam 的 ContentManifestPayload.ChunkData 里没有 `size`，
+ * 块长度叫 `cb_original` / `cb_compressed`（protobufjs 出来后可能是 cbOriginal，
+ * 也可能保留下划线）。少了这层兼容就会把分块全部当成 0 字节滤掉。
+ * 有些 manifest 干脆不写逐块长度，这时用相邻 offset 的差推算，最后一块补到文件末尾。
+ */
+function normalizeChunks(file) {
+  const list = (file && file.chunks ? file.chunks : [])
+    .map((c) => ({
+      offset: num(c.offset),
+      size: num(c.cbOriginal != null ? c.cbOriginal
+        : c.cb_original != null ? c.cb_original
+          : c.cbCompressed != null ? c.cbCompressed
+            : c.cb_compressed != null ? c.cb_compressed : c.size),
+      sha: shaHex(c.sha),
+    }))
+    .filter((c) => c.sha)
+    .sort((a, b) => a.offset - b.offset);
+  const total = num(file && file.size)
+    || (list.length ? list[list.length - 1].offset + list[list.length - 1].size : 0);
+  for (let i = 0; i < list.length; i++) {
+    if (!list[i].size) {
+      const next = i + 1 < list.length ? list[i + 1].offset : total;
+      list[i].size = Math.max(0, next - list[i].offset);
+    }
+  }
+  return list.filter((c) => c.size > 0 && c.sha);
+}
+
 /** manifest 里挑一个视频文件；多个时取体积最大的（WE 偶尔会带预览短片） */
 function pickVideoFile(files) {
   const vids = (files || []).filter((f) => f && !isDirEntry(f) && isVideoName(f.filename));
@@ -159,10 +214,7 @@ async function setupFromFile(s, file, manifestId, servers, client) {
   const dir = playDir(s.id);
   fs.mkdirSync(dir, { recursive: true });
   const rel = String(file.filename || '').replace(/\\/g, '/');
-  const chunks = (file.chunks || [])
-    .map((c) => ({ offset: parseInt(c.offset, 10) || 0, size: parseInt(c.size, 10) || 0, sha: String(c.sha || '') }))
-    .filter((c) => c.sha && c.size > 0)
-    .sort((a, b) => a.offset - b.offset);
+  const chunks = normalizeChunks(file);
   if (!chunks.length) throw new Error('manifest 里这个视频没有可下载的分块');
 
   // 换了 manifest（条目被作者更新）就把旧缓存清掉重来
@@ -172,7 +224,7 @@ async function setupFromFile(s, file, manifestId, servers, client) {
   s.fileRel = rel;
   s.fileName = 'video' + (path.extname(rel).toLowerCase() || '.mp4');
   s.filePath = path.join(dir, s.fileName);
-  s.size = Number(file.size) || chunks.reduce((n, c) => n + c.size, 0);
+  s.size = num(file.size) || chunks.reduce((n, c) => n + c.size, 0);
   s.chunks = chunks;
   s.manifestId = String(manifestId);
   s.done = new Set();
@@ -462,5 +514,5 @@ if (sweeper.unref) sweeper.unref();
 
 module.exports = {
   openSession, getSession, serveMedia, metaOf, closeSession,
-  pickVideoFile, parseRange, playDir,
+  pickVideoFile, parseRange, playDir, normalizeChunks,
 };
