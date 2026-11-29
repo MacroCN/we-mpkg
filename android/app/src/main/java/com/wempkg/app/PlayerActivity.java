@@ -6,7 +6,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
@@ -67,8 +71,10 @@ public class PlayerActivity extends Activity {
     private ExoPlayer player;
     private PlayerView view;
     private FrameLayout root;
-    private TextView pipBtn;
+    private FrameLayout topBar;
     private TextView hud;
+    /** 用户点过「横竖屏切换」之后，就别再被视频宽高自动锁方向了 */
+    private boolean userRotated;
 
     private DefaultTrackSelector trackSelector;
     private GestureDetector gestures;
@@ -115,16 +121,28 @@ public class PlayerActivity extends Activity {
         root.addView(view, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        pipBtn = buildPipButton();
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.TOP | Gravity.END;
-        lp.topMargin = dp(14);
-        lp.rightMargin = dp(14);
-        root.addView(pipBtn, lp);
+        // 顶部悬浮按钮条：左上返回、右上「横竖屏切换 + 小窗」。
+        // 它不跟着状态栏走位（这里会被系统栏盖住），所以状态栏露头时由 insets 回调把它整体往下推。
+        topBar = buildTopBar();
+        root.addView(topBar, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         root.setClipChildren(false);
         setContentView(root);
-        pipBtn.bringToFront();
+        topBar.bringToFront();
+
+        // 全屏时状态栏/导航栏是隐藏的；用户从边缘滑出来（系统 temporarily 显示）时，
+        // insets 会变，顶部按钮跟着往下让开，等系统栏自己再隐藏回去，按钮也归位。
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top;
+            if (Build.VERSION.SDK_INT >= 30) {
+                top = insets.getInsets(WindowInsets.Type.statusBars()).top;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+            }
+            updateTopBarInset(top);
+            return insets;
+        });
+        root.requestApplyInsets();
 
         // 先交给系统，拿到视频宽高后再按比例锁（跟网页版播放器同一套规则：竖视频锁竖、横视频锁横）
         try { setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR); } catch (Throwable ignore) { }
@@ -143,6 +161,7 @@ public class PlayerActivity extends Activity {
             @Override
             public void onVideoSizeChanged(VideoSize size) {
                 if (size.width <= 0 || size.height <= 0) return;
+                if (userRotated) return;   // 用户自己点过横竖屏切换，就别再抢
                 try {
                     setRequestedOrientation(size.height > size.width
                             ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -309,26 +328,136 @@ public class PlayerActivity extends Activity {
         handler.postDelayed(hudHide, 700);
     }
 
-    // ---------------- 画中画 ----------------
+    // ---------------- 顶部按钮条：返回 / 横竖屏切换 / 小窗 ----------------
 
-    private TextView buildPipButton() {
-        TextView b = new TextView(this);
-        b.setText("小窗");
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(13);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(14), dp(9), dp(14), dp(9));
-        b.setMinWidth(dp(60));
-        b.setMinHeight(dp(36));
-        // 圆角 + 半透明底：压在画面上也要看得清
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xCC1B1B1B);
-        bg.setCornerRadius(dp(18));
-        bg.setStroke(dp(1), 0x66FFFFFF);
-        b.setBackground(bg);
-        b.setElevation(dp(8));
-        b.setOnClickListener(v -> enterPip());
-        return b;
+    private FrameLayout buildTopBar() {
+        FrameLayout bar = new FrameLayout(this);
+        bar.setClipChildren(false);
+
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(40), dp(40));
+        backLp.gravity = Gravity.START | Gravity.TOP;
+        backLp.leftMargin = dp(12);
+        backLp.topMargin = dp(10);
+        View back = new IconButton(this, IconButton.BACK);
+        back.setOnClickListener(v -> finish());
+        bar.addView(back, backLp);
+
+        View rotate = new IconButton(this, IconButton.ROTATE);
+        FrameLayout.LayoutParams rotLp = new FrameLayout.LayoutParams(dp(40), dp(40));
+        rotLp.gravity = Gravity.END | Gravity.TOP;
+        rotLp.rightMargin = dp(12 + 40 + 8);
+        rotLp.topMargin = dp(10);
+        rotate.setOnClickListener(v -> toggleOrientation());
+        bar.addView(rotate, rotLp);
+
+        View pip = new IconButton(this, IconButton.PIP);
+        FrameLayout.LayoutParams pipLp = new FrameLayout.LayoutParams(dp(40), dp(40));
+        pipLp.gravity = Gravity.END | Gravity.TOP;
+        pipLp.rightMargin = dp(12);
+        pipLp.topMargin = dp(10);
+        pip.setOnClickListener(v -> enterPip());
+        bar.addView(pip, pipLp);
+
+        return bar;
+    }
+
+    /** 状态栏露出多少，就把整条顶部按钮往下推多少（系统栏再藏回去时自动归位） */
+    private void updateTopBarInset(int topPx) {
+        if (topBar == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) topBar.getLayoutParams();
+        if (lp == null) return;
+        int target = topPx;   // 按钮自己还有 10dp 内边距，这里只补状态栏高度
+        if (lp.topMargin != target) {
+            lp.topMargin = target;
+            topBar.setLayoutParams(lp);
+            topBar.requestLayout();
+        }
+    }
+
+    /** 横竖屏切换：手动切一次之后，就不再被「按视频比例自动锁方向」覆盖 */
+    private void toggleOrientation() {
+        try {
+            userRotated = true;
+            int cur = getResources().getConfiguration().orientation;
+            boolean portraitNow = cur == Configuration.ORIENTATION_PORTRAIT;
+            setRequestedOrientation(portraitNow
+                    ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+        } catch (Throwable io) {
+            Toast.makeText(this, "当前设备不支持切换方向", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 图标按钮：圆形半透明底 + 白色线条图形，不依赖任何图片资源 */
+    static class IconButton extends View {
+        static final int BACK = 1;
+        static final int ROTATE = 2;
+        static final int PIP = 3;
+
+        private final int kind;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF rect = new RectF();
+
+        IconButton(Context ctx, int kind) {
+            super(ctx);
+            this.kind = kind;
+            setClickable(true);
+            setFocusable(true);
+            setContentDescription(kind == BACK ? "返回" : (kind == PIP ? "小窗" : "横竖屏切换"));
+        }
+
+        private float d(float v) {
+            return v * getResources().getDisplayMetrics().density;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float cx = w / 2f;
+            float cy = h / 2f;
+            float r = Math.min(w, h) / 2f;
+
+            // 圆形底，压在亮画面上也看得清
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xCC1B1B1B);
+            canvas.drawCircle(cx, cy, r, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(0x33FFFFFF);
+            paint.setStrokeWidth(d(1));
+            canvas.drawCircle(cx, cy, r - d(0.5f), paint);
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(Color.WHITE);
+            paint.setStrokeWidth(d(2));
+
+            if (kind == BACK) {
+                path.reset();
+                path.moveTo(w * 0.60f, h * 0.26f);
+                path.lineTo(w * 0.36f, h * 0.5f);
+                path.lineTo(w * 0.60f, h * 0.74f);
+                canvas.drawPath(path, paint);
+            } else if (kind == PIP) {
+                rect.set(w * 0.24f, h * 0.26f, w * 0.76f, h * 0.74f);
+                canvas.drawRoundRect(rect, d(3), d(3), paint);
+                paint.setStyle(Paint.Style.FILL);
+                rect.set(w * 0.47f, h * 0.50f, w * 0.72f, h * 0.70f);
+                canvas.drawRoundRect(rect, d(2), d(2), paint);
+            } else {
+                // 旋转：一段缺口圆弧 + 箭头
+                rect.set(w * 0.28f, h * 0.28f, w * 0.72f, h * 0.72f);
+                canvas.drawArc(rect, -40f, 250f, false, paint);
+                paint.setStyle(Paint.Style.FILL);
+                path.reset();
+                path.moveTo(w * 0.70f, h * 0.20f);
+                path.lineTo(w * 0.86f, h * 0.38f);
+                path.lineTo(w * 0.64f, h * 0.40f);
+                path.close();
+                canvas.drawPath(path, paint);
+            }
+        }
     }
 
     private int dp(int v) {
@@ -397,7 +526,14 @@ public class PlayerActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean inPip, Configuration config) {
         super.onPictureInPictureModeChanged(inPip, config);
         if (view != null) view.setUseController(!inPip);   // 画中画里不要控件，只留画面
-        if (pipBtn != null) pipBtn.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        if (topBar != null) topBar.setVisibility(inPip ? View.GONE : View.VISIBLE);
+    }
+
+    /** 从别的页面回来（或状态栏被叫出来又收回去）时，重新压成全屏 */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !isInPictureInPictureMode()) applyImmersive();
     }
 
     // ---------------- ffmpeg 音频兜底 ----------------

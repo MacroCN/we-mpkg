@@ -2772,8 +2772,12 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(playerAct.includes('dyTotal') && playerAct.includes('view.getHeight()')
         && playerAct.includes('"亮度 "') && playerAct.includes('"音量 "'),
         '加减音量和亮度要用纵向滑动，并按当前 view 尺寸判定（横竖屏跟着视频方向走）');
-      assert.ok(playerAct.includes('enterPip()') && playerAct.includes('小窗'),
-        '原生播放页要有显式的「切小窗」按钮，不能只靠按 Home 自动进 PiP');
+      assert.ok(playerAct.includes('enterPip()') && playerAct.includes('IconButton'),
+        '原生播放页要有图标样式的「小窗」按钮，不能只靠按 Home 自动进 PiP');
+      assert.ok(playerAct.includes('updateTopBarInset') && playerAct.includes('Type.statusBars'),
+        '状态栏露出来时顶部按钮要跟着下移，不能被系统栏盖住');
+      assert.ok(playerAct.includes('toggleOrientation') && playerAct.includes('IconButton.BACK'),
+        '播放页要有右上「横竖屏切换」和左上「返回」按钮');
       assert.ok(appSrc.includes('openNativePlayerWithAudio'),
         '网页要把音轨兜底地址一起交给原生播放页');
       const vpAudioSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
