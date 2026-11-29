@@ -6,8 +6,7 @@ import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
-import android.content.res.Configuration;
-import android.graphics.Canvas;
+import android.content.res.Configuration;import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -15,11 +14,13 @@ import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Rational;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -110,10 +111,16 @@ public class PlayerActivity extends Activity {
     };
 
     private ExoPlayer audioPlayer;
-    private float baseBrightness = -1f;
     private int baseVolume = -1;
-    private float dragBrightness = 1f;
+    /** 按下瞬间的系统亮度（0~255），亮度手势在这个基准上线性加减 */
+    private int dragSystemBrightness = 128;
     private int dragVolume = 0;
+    /** 这次触摸是上下滑手势（不是点击）：结束时不把控件点出来 */
+    private boolean gestureVertical;
+    /** 「修改系统设置」权限只跳一次授权页 */
+    private boolean writeSettingsAsked;
+    /** 上一次真正写进系统的亮度值，避免同一值反复写 */
+    private int lastAppliedBrightness = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -220,7 +227,6 @@ public class PlayerActivity extends Activity {
     private void applyGestures() {
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         if (am != null) baseVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-        baseBrightness = getWindow().getAttributes().screenBrightness;
 
         gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
@@ -258,10 +264,21 @@ public class PlayerActivity extends Activity {
                 // 半屏按当前 view 宽度算（竖屏窄、横屏宽，跟着视频方向走）
                 boolean leftSide = down.getX() < view.getWidth() / 2f;
                 float ratio = -dyTotal / Math.max(1f, view.getHeight());   // 上滑为正
+                if (!gestureVertical) {
+                    // 这是手势不是点击：立刻把控件收掉，别让滑动把控件"点"出来
+                    gestureVertical = true;
+                    try { view.hideController(); } catch (Throwable ignore) { /* ignore */ }
+                }
                 if (leftSide) {
-                    float v = Math.max(0.05f, Math.min(1f, dragBrightness + ratio));
-                    applyBrightness(v);
-                    showHud("亮度 " + Math.round(v * 100) + "%");
+                    // 线性映射：手指位移比例 × 系统亮度量程，基准是按下那一刻的系统亮度
+                    int max = 255;
+                    int target = Math.round(dragSystemBrightness + ratio * max);
+                    target = Math.max(1, Math.min(max, target));
+                    if (applySystemBrightness(target)) {
+                        showHud("亮度 " + Math.round(target * 100f / max) + "%");
+                    } else {
+                        showHud("需授予「修改系统设置」权限");
+                    }
                 } else {
                     AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                     if (audio != null) {
@@ -281,12 +298,13 @@ public class PlayerActivity extends Activity {
             if (ev.getAction() == MotionEvent.ACTION_DOWN) {
                 // 记录按下瞬间的亮度和音量，滑动时在这个基准上按位移比例加减，
                 // 不能用每帧的累计值反复叠加，否则手指一动直接冲到最大/最小。
-                try { dragBrightness = getWindow().getAttributes().screenBrightness; } catch (Throwable ignore) { }
-                if (dragBrightness < 0f) dragBrightness = 1f;
+                dragSystemBrightness = currentSystemBrightness();
+                lastAppliedBrightness = -1;   // 让这次手势的第一帧一定要写下去
                 AudioManager am2 = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                 dragVolume = am2 != null ? am2.getStreamVolume(AudioManager.STREAM_MUSIC) : baseVolume;
                 edgeDownY = ev.getY();
                 edgeSwipeUsed = false;
+                gestureVertical = false;
             } else if (ev.getAction() == MotionEvent.ACTION_MOVE && !edgeSwipeUsed) {
                 // 从最上沿往下拖 = 叫状态栏。有些 ROM 这时 insets 还是 0，
                 // 就先按状态栏高度让位，等 insets/轮询 到位后再校正。
@@ -298,29 +316,69 @@ public class PlayerActivity extends Activity {
             }
             gestures.onTouchEvent(ev);
             if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_CANCEL) {
-                // 长按松手 / 滑动结束：倍速和亮度都回到正常值
+                // 长按松手：倍速回到正常值。亮度不再改窗口属性（直接改系统亮度），不用还原。
                 if (player != null && player.getPlaybackParameters().speed != 1f) {
                     player.setPlaybackSpeed(1f);
                 }
-                try {
-                    WindowManager.LayoutParams attrs = getWindow().getAttributes();
-                    if (attrs.screenBrightness >= 0f) {
-                        attrs.screenBrightness = baseBrightness;   // -1 表示「跟系统走」
-                        getWindow().setAttributes(attrs);
-                    }
-                } catch (Throwable ignore) { /* ignore */ }
+                if (gestureVertical) {
+                    // 上下滑是手势，不该顺手把控件点出来：等这次点击被处理完立刻收回去
+                    view.post(() -> {
+                        try { view.hideController(); } catch (Throwable ignore) { /* ignore */ }
+                    });
+                }
                 hideHudSoon();
             }
             return false;
         });
     }
 
-    private void applyBrightness(float v) {
+    /** 当前系统亮度（0~255）。拿不到或值不合理就给中间值，避免手势一上手就跳到极端 */
+    private int currentSystemBrightness() {
         try {
-            WindowManager.LayoutParams attrs = getWindow().getAttributes();
-            attrs.screenBrightness = Math.max(0.05f, Math.min(1f, v));
-            getWindow().setAttributes(attrs);
-        } catch (Throwable ignore) { /* ignore */ }
+            int v = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
+            if (v > 0 && v <= 255) return v;
+        } catch (Throwable ignore) { /* 用兜底值 */ }
+        return 128;
+    }
+
+    /** 有没有「修改系统设置」权限（改系统亮度必须要） */
+    private boolean canWriteSettings() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        try { return Settings.System.canWrite(this); } catch (Throwable ignore) { return false; }
+    }
+
+    /** 没有权限就跳系统授权页（只跳一次，别每次滑动都弹） */
+    private boolean ensureWriteSettingsPermission() {
+        if (canWriteSettings()) return true;
+        if (!writeSettingsAsked) {
+            writeSettingsAsked = true;
+            Toast.makeText(this, "调亮度需要「修改系统设置」权限，请开启后回到播放页", Toast.LENGTH_LONG).show();
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Throwable ignore) { /* 个别 ROM 没有这个页面 */ }
+        }
+        return false;
+    }
+
+    /** 直接改系统亮度（0~255）。自动亮度会抢，所以顺手切到手动模式 */
+    private boolean applySystemBrightness(int value) {
+        if (!ensureWriteSettingsPermission()) return false;
+        // 写系统设置是有成本的，同一个值别反复写
+        if (value == lastAppliedBrightness) return true;
+        try {
+            int mode = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
+            if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) {
+                Settings.System.putInt(getContentResolver(),
+                        Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+            }
+            Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, value);
+            lastAppliedBrightness = value;
+            return true;
+        } catch (Throwable ignore) {
+            return false;
+        }
     }
 
     /** 手势反馈：屏幕中间一个小胶囊，显示「亮度 60%」「音量 40%」「快进 10 秒」 */
