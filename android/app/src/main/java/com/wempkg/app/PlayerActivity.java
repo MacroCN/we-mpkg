@@ -209,7 +209,8 @@ public class PlayerActivity extends Activity {
             @Override
             public void onPlayerError(PlaybackException error) {
                 if (handleAudioDecodeFailure(error)) return;
-                String msg = error == null ? "播放失败" : error.getMessage();
+                String msg = describePlayerError(error);
+                android.util.Log.w("wempkg", "player error: " + msg + " url=" + url);
                 Toast.makeText(PlayerActivity.this, "播放失败：" + msg, Toast.LENGTH_LONG).show();
             }
         });
@@ -219,6 +220,29 @@ public class PlayerActivity extends Activity {
         player.prepare();
 
         applyGestures();
+    }
+
+    /**
+     * 把 Media3 的报错翻成能用来定位的一句话。
+     * 只给「Source error」看不出是 403、404 还是解码，所以带上 errorCodeName 和 cause。
+     */
+    private static String describePlayerError(PlaybackException e) {
+        if (e == null) return "未知错误";
+        StringBuilder sb = new StringBuilder();
+        String m = e.getMessage();
+        sb.append(m == null || m.isEmpty() ? "播放失败" : m);
+        try {
+            if (e.errorCodeName != null) sb.append(" [").append(e.errorCodeName).append(']');
+        } catch (Throwable ignore) { /* 旧版本没有该字段 */ }
+        Throwable c = e.getCause();
+        int depth = 0;
+        while (c != null && depth < 2) {
+            String cm = c.getClass().getSimpleName() + ": " + c.getMessage();
+            sb.append(" <- ").append(cm);
+            c = c.getCause();
+            depth++;
+        }
+        return sb.toString();
     }
 
     // ---------------- 手势（经典播放器那一套） ----------------
