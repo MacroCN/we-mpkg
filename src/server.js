@@ -265,6 +265,16 @@ const server = http.createServer(async (req, res) => {
   const pn = u.pathname;
   try {
     if (guardRequest(req, res, u, pn)) return;
+    // 健康检查：给前端/排障用的最小状态。errors 是进程级兜底记下来的内部错误，
+    // 有计数说明「服务曾经出过异常但活下来了」，前端可以据此提示用户重试某个任务。
+    if (pn === '/api/health') {
+      return json(res, 200, {
+        ok: true,
+        pid: process.pid,
+        uptime: Math.round(process.uptime()),
+        errors: require('./oops').snapshot(),
+      });
+    }
     if (pn === '/api/tags') return json(res, 200, { tags: workshop.POPULAR_TAGS });
     if (pn === '/api/filters') {
       try {

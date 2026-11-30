@@ -301,6 +301,33 @@ public final class NodeRunner {
         ensureProject(ctx);
     }
 
+    /** node.log 单份上限：超过就滚一份 node.log.1 再重新写 */
+    private static final long LOG_MAX_BYTES = 8L * 1024 * 1024;
+
+    /**
+     * 启动前按大小轮转 node.log。
+     * 原生层是用 fopen(path, "a") 追加写的（jni/shim.cpp），不轮转就会一直长，
+     * 而崩溃导出要读它的尾巴，日志越大读得越慢，也会白占手机空间。
+     */
+    private static void rotateLogIfBig(Context ctx) {
+        try {
+            File f = logFile(ctx);
+            if (!f.isFile() || f.length() <= LOG_MAX_BYTES) return;
+            File old = new File(f.getParentFile(), "node.log.1");
+            //noinspection ResultOfMethodCallIgnored
+            old.delete();
+            if (!f.renameTo(old)) {
+                // 改名失败（被占用等）就截断，宁可少点历史也别继续涨
+                try (FileOutputStream out = new FileOutputStream(f, false)) {
+                    out.write(new byte[0]);
+                }
+            }
+            Log.i(TAG, "node.log rotated");
+        } catch (Throwable t) {
+            Log.w(TAG, "rotate node.log failed: " + t.getMessage());
+        }
+    }
+
     private static void copyAssetDir(AssetManager am, String path, File dest) throws IOException {
         String[] children = am.list(path);
         if (children == null || children.length == 0) {
@@ -330,6 +357,7 @@ public final class NodeRunner {
                 try {
                     ensureProject(ctx);
                     cleanLegacyDownloadCache(ctx);
+                    rotateLogIfBig(ctx);
                     prepareSettings(ctx);
                     String dir = projectDir(ctx);
                     // HOME 放私有 files 目录（cacheDir 会被「清除缓存」清掉）

@@ -925,6 +925,9 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        insetPolling = false;
+        uiHandler.removeCallbacks(insetPoll);        // inset 轮询挂在 uiHandler 上，别只清 handler
+        uiHandler.removeCallbacksAndMessages(null);
         handler.removeCallbacksAndMessages(null);
         if (audioPlayer != null) {
             try { audioPlayer.release(); } catch (Throwable ignore) { }
