@@ -4,6 +4,9 @@
  *   node bin/dlhub.js [--port 3091]
  * 一般不用手动起：主服务会在创建下载任务时按需拉起。
  */
+// 桌面端这里是独立子进程：没有兜底的话，一次未捕获异常就把整个下载中心带走，
+// 前端只会看到「连不上下载中心」。和主服务共用 src/oops.js 这一套。
+require('../src/oops').install({ tag: 'dlhub' });
 const dlhub = require('../src/dlhub');
 
 function parseArgs(argv) {

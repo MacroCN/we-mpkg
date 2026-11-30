@@ -2796,11 +2796,35 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         && fs.existsSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
           'com', 'wempkg', 'app', 'CrashGuard.java')),
         '崩溃要写进 crash.log 并在下次启动导出到下载目录（手机上没法抓 logcat）');
+      // 兜底抽到 src/oops.js，主服务与独立下载中心子进程都要装：
+      // 以前只装了 bin/wempkg.js，桌面端 hub 崩掉就没人兜
+      const oopsSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'oops.js'), 'utf8');
       const wempkgBin = fs.readFileSync(path.join(__dirname, '..', 'bin', 'wempkg.js'), 'utf8');
-      assert.ok(wempkgBin.indexOf("process.on('uncaughtException'") >= 0
-        && wempkgBin.indexOf("process.on('unhandledRejection'") >= 0
-        && wempkgBin.indexOf("process.on('uncaughtException'") < wempkgBin.indexOf("require('../src/config')"),
-        'node 侧未捕获异常要兜住（libnode 在 App 进程里，抛一次就等于整个 App 闪退）');
+      const dlhubBin = fs.readFileSync(path.join(__dirname, '..', 'bin', 'dlhub.js'), 'utf8');
+      assert.ok(oopsSrc.includes("process.on('uncaughtException'") && oopsSrc.includes("process.on('unhandledRejection'")
+        && wempkgBin.includes("require('../src/oops').install")
+        && dlhubBin.includes("require('../src/oops').install")
+        && wempkgBin.indexOf("require('../src/oops')") < wempkgBin.indexOf("require('../src/config')")
+        && dlhubBin.indexOf("require('../src/oops')") < dlhubBin.indexOf("require('../src/dlhub')"),
+        'node 侧未捕获异常要兜住，且主服务/下载中心两个入口都装（libnode 在 App 进程里）');
+      // 崩溃日志必须「读尾巴 + 读完删掉」：整份读会随日志膨胀拖慢启动，renameTo 不覆盖
+      // 会让同一份旧崩溃每次启动都被当成新崩溃再导出
+      const crashSrc = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
+        'com', 'wempkg', 'app', 'CrashGuard.java'), 'utf8');
+      assert.ok(crashSrc.includes('RandomAccessFile') && crashSrc.includes('f.delete()')
+        && !crashSrc.includes('while ((n = in.read(buf)) != -1)'),
+        '崩溃/日志只能读尾部并读完即删（renameTo 不覆盖，日志会无限增长）');
+      const nodeRunnerSrc = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
+        'com', 'wempkg', 'app', 'NodeRunner.java'), 'utf8');
+      assert.ok(nodeRunnerSrc.includes('rotateLogIfBig') && nodeRunnerSrc.includes('LOG_MAX_BYTES'),
+        'node.log 是原生层 append 打开的，启动前必须按大小轮转');
+      const srvSrc2 = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+      assert.ok(srvSrc2.includes("'/api/health'") && srvSrc2.includes("require('./oops').snapshot()"),
+        '/api/health 要把内部错误计数暴露出来，前端才能提示重试');
+      const playerSrc = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
+        'com', 'wempkg', 'app', 'PlayerActivity.java'), 'utf8');
+      assert.ok(/onDestroy\(\) \{[\s\S]{0,200}uiHandler\.removeCallbacks/.test(playerSrc),
+        'onDestroy 要把挂在 uiHandler 上的轮询也清掉，别留悬挂回调');
       // 筛选条件拉取失败（断网/Steam 连不上）不能只留一行红字：
       // 必须能自动重试、联网后补拉、下拉刷新也带上，否则用户只能重启页面
       assert.ok(appSrc.includes('function scheduleFiltersRetry') && appSrc.includes("addEventListener('online'")
@@ -2808,6 +2832,13 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         && /const jobs = \[load\(\)\];[\s\S]{0,200}loadFilters\(\{ showLoading: true \}\)/.test(appSrc)
         && appSrc.includes('id="filterRetry"'),
         '筛选加载失败要能恢复：自动重试 + online 补拉 + 下拉刷新一起刷');
+      // 2.5.23 补的几处：重试链不能被「有请求在飞」吞掉；失败提示要能在手机（筛选区收起）看见；
+      // 加载失败要清骨架屏；是否已加载不能再用数组长度推断
+      assert.ok(appSrc.includes('filtersPending') && appSrc.includes('state.filtersLoaded')
+        && appSrc.includes('filtersFailedShort') && appSrc.includes("tr('filtersFailedShort')")
+        && /catch \(e\) \{[\s\S]{0,300}\$\('grid'\)\.innerHTML = ''/.test(appSrc)
+        && !appSrc.includes('state.filterGroups && state.filterGroups.length'),
+        '筛选/列表失败态要可见、可恢复，别再拿数组长度当加载标志');
 
       // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
       assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')

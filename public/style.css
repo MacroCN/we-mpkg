@@ -391,6 +391,8 @@ body.head-hidden .opts { top: 0; transform: translateY(-100%); }
 }
 .linkbtn { background: none; border: none; color: var(--accent); font-size: 13px; padding: 4px; cursor: pointer; }
 .filter-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; padding: 2px 0; }
+/* 拉取失败时标题本身就是提示（手机上筛选区默认收起，红字写在里面看不见） */
+.filter-toggle.failed { color: var(--warn); }
 .filter-toggle .caret { color: var(--dim); transition: transform 0.15s; }
 .filter-toggle.closed .caret { transform: rotate(-90deg); }
 .filters:has(.filter-groups.hidden) { padding-bottom: 2px; }
