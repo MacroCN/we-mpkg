@@ -2840,6 +2840,82 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         && !appSrc.includes('state.filterGroups && state.filterGroups.length'),
         '筛选/列表失败态要可见、可恢复，别再拿数组长度当加载标志');
 
+      // ---------------- 审核报告（2.5.24）----------------
+      // H1：整数括号只在浮点语境里包 float()，数组维度/for 条件/整型声明白白包会编不过
+      {
+        const shader = require('../src/shadercompat');
+        const src = [
+          'float arr[(2+3)];',
+          'for (int i = 0; i < (AUDIOSAMPLES - 1); i++) { sample(); }',
+          'int k = (BARSTYLE + HDR);',
+          'float g = u_gap / (100 * AUDIOSAMPLES);',
+          '#define MIX (2+3)',
+        ].join('\n');
+        const out = shader.rewriteComboArithmetic(src).text;
+        assert.ok(out.includes('float arr[(2+3)]'), '数组维度不能被包成 float(...)（GLSL 要求整型常量）');
+        assert.ok(out.includes('i < (AUDIOSAMPLES - 1)'), 'for 条件里的整数括号不能包 float（int/float 比较非法）');
+        assert.ok(out.includes('int k = (BARSTYLE + HDR)'), '赋值给 int 的表达式不能包 float');
+        assert.ok(out.includes('#define MIX (2+3)'), '预处理宏不能改');
+        assert.ok(out.includes('float(100 * AUDIOSAMPLES)'), '真正的浮点运算仍然要包 float');
+        assert.ok(shader.rewriteComboArithmetic(out).count === 0, '改写必须幂等（重跑不能出现 floatfloat）');
+      }
+      // H2：续转要真跳过解包，而不是把转好的纹理又覆盖回原样
+      const packSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'pack.js'), 'utf8');
+      assert.ok(packSrc.includes('extract-done.json') && packSrc.includes('reusedProject')
+        && /reusedProject\) \{[\s\S]{0,400}prepareProjectDir/.test(packSrc),
+        '续转在源快照未变时必须复用已解包的 project/，否则等于从头再跑');
+      // M1：下载中心要有共享口令，盲发 /api/ 请求不能操控本机队列
+      const hubSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'dlhub.js'), 'utf8');
+      assert.ok(hubSrc.includes("'X-We-Hub-Token'") && hubSrc.includes('we_hub_sess')
+        && hubSrc.includes('下载中心令牌无效'),
+        '下载中心 /api/ 要校验主服务口令，浏览器页面走进程级 Cookie');
+      // M1/M3：反代下的来源判断与令牌换会话
+      const srvSrc3 = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+      assert.ok(srvSrc3.includes('function requestIsLocal') && srvSrc3.includes("'x-forwarded-for'")
+        && srvSrc3.includes('SESSION_COOKIE_SECONDS')
+        && /searchParams\.delete\(\x27token\x27\)/.test(srvSrc3),
+        '放在反代后面要认 X-Forwarded-For；令牌换完 Cookie 要把 URL 里的 token 摘掉');
+      const cfgSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'config.js'), 'utf8');
+      assert.ok(cfgSrc.includes('TRUST_PROXY'),
+        '反代信任必须显式开关（WE_MPKG_TRUST_PROXY=1），不能默认信任转发头');
+      // M7：临时静态服务要按分隔符比前缀；/api/reveal 要解符号链接
+      const wrSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'webrender.js'), 'utf8');
+      assert.ok(wrSrc.includes('root + path.sep'),
+        '裸 startsWith 会放行 /proj2 这类同前缀兄弟目录');
+      assert.ok(srvSrc3.includes('realpathSync'),
+        '/api/reveal 只比字符串前缀，目录内符号链接能指到外面');
+      // M6：prune 不能删 NOTICE/LICENSE（那是第三方许可义务）
+      const pruneSrc = fs.readFileSync(path.join(__dirname, '..', 'tools', 'prune-node-modules.js'), 'utf8');
+      assert.ok(pruneSrc.includes('KEEP_LICENSE'),
+        'node_modules 裁剪必须保留 LICENSE/NOTICE，否则违反 Apache-2.0 等许可');
+      const portableSrc = fs.readFileSync(path.join(__dirname, '..', 'build-portable.ps1'), 'utf8');
+      assert.ok(!portableSrc.includes("@('*.md', '*.map', '*.ts', '*.txt')"),
+        '绿色版打包不能再把 *.md / *.txt 一律排除（会连许可证一起删）');
+      // H3：GPL/LGPL 全文必须随仓库分发，README 不能再宣称"产物全部 MIT"
+      const gpl = path.join(__dirname, '..', 'licenses', 'GPL-3.0.txt');
+      const lgpl = path.join(__dirname, '..', 'licenses', 'LGPL-2.1.txt');
+      assert.ok(fs.existsSync(gpl) && fs.existsSync(lgpl)
+        && fs.readFileSync(gpl, 'utf8').includes('GNU GENERAL PUBLIC LICENSE')
+        && fs.readFileSync(lgpl, 'utf8').includes('GNU LESSER GENERAL PUBLIC LICENSE'),
+        '内置 GPL/LGPL 二进制必须附许可全文');
+      const readmeSrc = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+      assert.ok(!readmeSrc.includes('全部代码与产物统一适用 MIT')
+        && readmeSrc.includes('licenses/GPL-3.0.txt'),
+        'README 必须说明随附的 FFmpeg 按 GPL/LGPL 分发，不是全部 MIT');
+      // H4：CI 下载的二进制必须校验哈希
+      const relSrc = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'release.yml'), 'utf8');
+      assert.ok(!relSrc.includes('gyan.dev') && relSrc.includes('Get-FileHash ffmpeg.zip'),
+        'Windows ffmpeg 必须固定版本并校验 SHA-256');
+      assert.ok(relSrc.includes('466E2530240822541ECC8289ED33126F74DF41E567214CA9CE3ED8D40E459E38'),
+        '预编译原生库下载必须校验 SHA-256');
+      // Low：批处理用退出码判断登录；续传探针读对字段
+      const batSrc = fs.readFileSync(path.join(__dirname, '..', 'get-token.bat'), 'utf8');
+      assert.ok(/steamjs status[\s\S]{0,220}if errorlevel 1 goto :login/.test(batSrc),
+        'steamjs status 只回 0/1，判断条件不能用 2');
+      const probeSrc = fs.readFileSync(path.join(__dirname, '..', 'tools', 'test-resume.js'), 'utf8');
+      assert.ok(probeSrc.includes('doneOffsets'),
+        '续传探针要读 doneOffsets（落盘字段名），不是 done');
+
       // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
       assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')
         && appSrc.includes('frame.style.cssText'),

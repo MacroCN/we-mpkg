@@ -19,7 +19,8 @@ echo ============================================================
 echo   Step 1/2: check saved login
 echo ============================================================
 "%NODE_EXE%" "%~dp0bin\wempkg.js" steamjs status
-if errorlevel 2 goto :login
+rem steamjs status 只回 0/1（0=已登录），没有 2，这里必须判 1
+if errorlevel 1 goto :login
 
 choice /c YN /n /m "Already logged in? Skip scan login and print token? [Y/N] "
 if errorlevel 2 goto :login

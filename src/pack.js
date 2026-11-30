@@ -806,6 +806,7 @@ async function packFromItemDir(itemDir, opts = {}) {
       // 源条目换过（或旧版本没记录指纹）：清掉旧解包目录，避免陈旧资源混进新包
       onLog('  续转目录的源快照已变化，重新解包');
       try { fs.rmSync(path.join(workDir, 'project'), { recursive: true, force: true }); } catch { /* ignore */ }
+      try { fs.rmSync(path.join(workDir, 'extract-done.json'), { force: true }); } catch { /* ignore */ }
     }
     try {
       fs.mkdirSync(workDir, { recursive: true });
@@ -814,7 +815,27 @@ async function packFromItemDir(itemDir, opts = {}) {
   }
   let prepared;
   try {
-  prepared = prepareProjectDir(itemDir, { workDir, onLog });
+  // 续转：源没变、project/ 和「解包完成」标记都在，就直接复用上次解包的结果。
+  // 以前每次都无脑 prepareProjectDir（重新 extractPkg 覆盖），已经转好的纹理被打回原样，
+  // 等于「假续转」——中断后重跑还是从头再来一遍。
+  const projectDst = opts.resume ? path.join(workDir, 'project') : '';
+  const resumeMark = opts.resume ? path.join(workDir, 'extract-done.json') : '';
+  const reusedProject = !!(opts.resume
+    && fs.existsSync(resumeMark)
+    && fs.existsSync(path.join(projectDst, 'project.json')));
+  if (reusedProject) {
+    const project = readProjectJson(itemDir);
+    const type = detectType(itemDir, project);
+    const warnings = project && project.__parseError ? [`project.json 解析失败: ${project.__parseError}`] : [];
+    onLog('  续转：复用上次已解包+已转码的工程目录，跳过重新解包');
+    prepared = { projectDir: projectDst, type, project, warnings, workDir };
+  } else {
+    prepared = prepareProjectDir(itemDir, { workDir, onLog });
+    if (opts.resume) {
+      // 标记只代表「解包这一步完成了」，转换可以中途崩、下次接着转
+      try { fs.writeFileSync(resumeMark, JSON.stringify({ at: Date.now() })); } catch { /* ignore */ }
+    }
+  }
   for (const w of prepared.warnings) onLog(`  ⚠ ${w}`);
   onLog(`壁纸类型: ${prepared.type}`);
 

@@ -51,24 +51,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # ffmpeg 二进制每次都要从 gyan.dev 拉，缓存一下（key 变了会重新下）
-      # 目录只用 .cache/toolchain/ffmpeg/bin（新版）；2018 的 ffmpeg-lite 已废弃
+      # ffmpeg 二进制固定到一个不可变的版本化包（BtbN 的 autobuild tag），下完先校验 SHA-256
       - name: Cache ffmpeg binary
         uses: actions/cache@v5
         with:
           path: .cache/toolchain/ffmpeg/bin
-          key: ffmpeg-win-${{ runner.os }}-v2
+          key: ffmpeg-win-${{ runner.os }}-n8.1.3-btb
 
-      - name: Fetch ffmpeg (essentials build)
+      - name: Fetch ffmpeg (pinned build, sha256 verified)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $dst = '.cache\toolchain\ffmpeg\bin\ffmpeg.exe'
+          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-29-12-41/ffmpeg-n8.1.3-1004-g8524289d26-win64-gpl-8.1.zip'
+          $sha = 'FFF52D700B91B8CE836819B6FBB5A4198F34927905A6F419359B62A272A5BA19'
           if (Test-Path $dst) {
             Write-Host 'ffmpeg: 命中缓存，跳过下载'
           } else {
             New-Item -ItemType Directory -Force -Path .cache\toolchain\ffmpeg\bin | Out-Null
-            curl.exe -L --retry 3 -o ffmpeg.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
+            curl.exe -L --retry 3 --fail -o ffmpeg.zip $url
+            $actual = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash
+            if ($actual -ne $sha) { throw "ffmpeg 包 SHA-256 不匹配：$actual" }
             Expand-Archive ffmpeg.zip -DestinationPath ffmpeg -Force
             $exe = Get-ChildItem ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
             Copy-Item $exe.FullName $dst -Force
@@ -171,9 +174,10 @@ jobs:
         run: |
           mkdir -p .cache/native-prebuilt android/app/src/main/jniLibs
           if [ ! -s .cache/native-prebuilt/native.tar.gz ]; then
-            curl -L --retry 3 -o .cache/native-prebuilt/native.tar.gz \
+            curl -L --retry 3 --fail -o .cache/native-prebuilt/native.tar.gz \
               https://github.com/MacroCN/we-mpkg/releases/download/android-node-prebuilt-v1/android-node-prebuilt-v1.tar.gz
           fi
+          echo "466E2530240822541ECC8289ED33126F74DF41E567214CA9CE3ED8D40E459E38  .cache/native-prebuilt/native.tar.gz" | sha256sum -c -
           tar -xzf .cache/native-prebuilt/native.tar.gz -C android/app/src/main/jniLibs
           ls -lh android/app/src/main/jniLibs/arm64-v8a
 

@@ -17,6 +17,9 @@ const dlhub = require('./dlhub');
 const cdn = require('./cdn');
 const guard = require('./guard');
 
+/** 远程访问换来的会话 Cookie 有效期：7 天，期间每次请求都会续期 */
+const SESSION_COOKIE_SECONDS = 7 * 24 * 3600;
+
 function redactProxy(raw) {
   if (!raw) return '';
   return String(raw).split(';').map((entry) => {
@@ -55,6 +58,25 @@ function requestToken(req, u) {
 }
 
 /**
+ * 判断请求真正来自本机还是外部。
+ * 默认只看 socket 地址；放在反向代理后面时（WE_MPKG_TRUST_PROXY=1）改看 X-Forwarded-For，
+ * 否则同机反代下 socket 永远是 127.0.0.1，令牌校验被整体绕过。
+ */
+function requestIsLocal(req) {
+  if (config.TRUST_PROXY) {
+    const xff = String(req.headers['x-forwarded-for'] || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    // 取最左边（原始客户端）那一段；代理解析出来的值不可信就按远程处理
+    if (xff.length) return isLoopbackAddress(xff[0]);
+    const realip = String(req.headers['x-real-ip'] || '').trim();
+    if (realip) return isLoopbackAddress(realip);
+  }
+  return isLoopbackAddress(req.socket && req.socket.remoteAddress);
+}
+
+/**
  * 本机请求直接放行；局域网/远程请求必须带令牌。
  * 同时拒绝跨站写请求，防止任意网页通过表单/简单 POST 操控本地服务。
  * @returns {boolean} true 表示已经响应并应结束
@@ -71,7 +93,7 @@ function guardRequest(req, res, u, pn) {
     }
     return true;
   }
-  const remote = !isLoopbackAddress(req.socket && req.socket.remoteAddress);
+  const remote = !requestIsLocal(req);
   if (remote) {
     if (!config.REMOTE_TOKEN) {
       json(res, 403, { error: '远程访问未启用：请先设置 WE_MPKG_TOKEN，再设置 WE_MPKG_HOST' });
@@ -82,9 +104,17 @@ function guardRequest(req, res, u, pn) {
       else { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('访问令牌无效'); }
       return true;
     }
-    if (u.searchParams.get('token')) {
-      res.setHeader('Set-Cookie',
-        `we_mpkg_token=${encodeURIComponent(config.REMOTE_TOKEN)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`);
+    // 令牌走 URL 只用来换一次 Cookie：下发的会话只留 7 天，之后靠 Cookie 续命，
+    // 不在浏览器历史/Referer 里长期留一个永久有效的凭据
+    const fromQuery = !!u.searchParams.get('token');
+    res.setHeader('Set-Cookie',
+      `we_mpkg_token=${encodeURIComponent(config.REMOTE_TOKEN)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_COOKIE_SECONDS}`);
+    if (fromQuery && req.method === 'GET' && !pn.startsWith('/api/')) {
+      const clean = new URL(u.toString());
+      clean.searchParams.delete('token');
+      res.writeHead(302, { Location: clean.pathname + (clean.search || '') });
+      res.end();
+      return true;
     }
   }
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
@@ -748,21 +778,25 @@ const server = http.createServer(async (req, res) => {
       if (!body.path) return json(res, 400, { error: '缺少 path' });
       const target = path.resolve(String(body.path));
       const roots = [config.OUTPUT_DIR, config.DOWNLOAD_DIR].map((p) => path.resolve(p));
-      const inside = roots.some((r) => target === r || target.startsWith(r + path.sep));
-      if (!inside) return json(res, 403, { error: '只能打开输出目录里的文件' });
       if (!fs.existsSync(target)) return json(res, 404, { error: '文件不存在（可能已被移动或清理）' });
-      const isDir = fs.statSync(target).isDirectory();
+      // 先解符号链接再比前缀：目录里的链接（或 junction）指到外面时不能顺着打开
+      let real = target;
+      try { real = fs.realpathSync(target); } catch { /* 已在上面的 existsSync 拦掉大多数 */ }
+      const realRoots = roots.map((r) => { try { return fs.realpathSync(r); } catch { return r; } });
+      const inside = realRoots.some((r) => real === r || real.startsWith(r + path.sep));
+      if (!inside) return json(res, 403, { error: '只能打开输出目录里的文件' });
+      const isDir = fs.statSync(real).isDirectory();
       try {
         if (process.platform === 'win32') {
           // explorer 的 /select 参数必须是一个整体字符串，指向文件时会在资源管理器里选中它
-          const args = isDir ? [target] : [`/select,${target}`];
+          const args = isDir ? [real] : [`/select,${real}`];
           spawn('explorer.exe', args, { detached: true, stdio: 'ignore' }).unref();
         } else if (process.platform === 'darwin') {
-          spawn('open', isDir ? [target] : ['-R', target], { detached: true, stdio: 'ignore' }).unref();
+          spawn('open', isDir ? [real] : ['-R', real], { detached: true, stdio: 'ignore' }).unref();
         } else {
-          spawn('xdg-open', [isDir ? target : path.dirname(target)], { detached: true, stdio: 'ignore' }).unref();
+          spawn('xdg-open', [isDir ? real : path.dirname(real)], { detached: true, stdio: 'ignore' }).unref();
         }
-        return json(res, 200, { ok: true, dir: isDir ? target : path.dirname(target) });
+        return json(res, 200, { ok: true, dir: isDir ? real : path.dirname(real) });
       } catch (e) {
         return json(res, 500, { error: `打开文件夹失败：${e.message}` });
       }

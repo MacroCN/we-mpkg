@@ -262,6 +262,8 @@ async function cmdSteamjs(args) {
     const t = steamjs.readToken();
     if (!t) {
       console.log('\n未登录。执行: run.bat steamjs login\n');
+      // 给批处理一个可判断的退出码：get-token.bat 靠 errorlevel 决定要不要走扫码登录
+      process.exitCode = 1;
       return;
     }
     console.log(`\n已保存凭据: ${t.accountName || '(未知账号)'}  保存于 ${t.savedAt || '?'}`);

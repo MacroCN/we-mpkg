@@ -140,7 +140,8 @@ function startStaticServer(rootDir) {
     let rel = decodeURIComponent((req.url || '/').split('?')[0]);
     if (rel === '/') rel = '/index.html';
     const abs = path.resolve(path.join(root, '.' + rel));
-    if (!abs.startsWith(root)) { res.writeHead(403); res.end('forbidden'); return; }
+    // 必须比到分隔符为止：裸 startsWith 会让 /proj 放行 /proj2 下的文件
+    if (abs !== root && !abs.startsWith(root + path.sep)) { res.writeHead(403); res.end('forbidden'); return; }
     fs.readFile(abs, (err, data) => {
       if (err) { res.writeHead(404); res.end('not found'); return; }
       res.writeHead(200, { 'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream' });

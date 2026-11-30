@@ -168,7 +168,9 @@ run.bat steamjs login|status|logout|token|webcookie
 
 ## 开源协议
 
-本项目现以 **MIT License** 授权。早期内部草稿曾使用 GPL-3.0，未对外分发；自 1.3.1 起仓库内全部代码与产物统一适用 MIT。
+本项目**自身代码**以 MIT License 授权（完整条款见 [LICENSE](LICENSE)）。早期内部草稿曾使用 GPL-3.0，未对外分发。
+
+注意：随附的第三方程序**不适用 MIT**。Windows 绿色版内置的 FFmpeg 构建含 libx264，按 **GPL v3** 分发；APK 内的 FFmpeg 为 **LGPL v2.1+**。二者许可全文见 `licenses/GPL-3.0.txt` 与 `licenses/LGPL-2.1.txt`，再分发时必须一并保留，并遵守各自的源码提供义务（源码获取方式见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）。
 
 本项目基于 **MIT License** 开源，完整条款见 [LICENSE](LICENSE)。
 

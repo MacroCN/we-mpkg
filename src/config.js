@@ -160,6 +160,8 @@ const config = {
   LISTEN_HOST: env('WE_MPKG_HOST') || '127.0.0.1',
   /** 远程访问令牌：非回环地址的请求必须携带，防止局域网裸奔 */
   REMOTE_TOKEN: env('WE_MPKG_TOKEN'),
+  /** 放在反向代理后面时置 1：改为按 X-Forwarded-For 判断来源，令牌校验才不会被回环地址绕过 */
+  TRUST_PROXY: env('WE_MPKG_TRUST_PROXY') === '1',
   /** 国内网络下有时原生 TLS 会握手失败，自动改用 curl.exe 兜底 */
   USE_CURL_FALLBACK: env('WE_MPKG_NO_CURL') !== '1' && process.platform === 'win32' && !!findCurl(),
   /** curl 可执行文件绝对路径（PATH 不可靠时也能用） */

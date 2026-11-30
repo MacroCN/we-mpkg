@@ -56,14 +56,15 @@ function makeClient(limit) {
       console.log('✔ 第一轮按预期中断:', e.message);
     }
     const st1 = JSON.parse(fs.readFileSync(target + '.part.json', 'utf8'));
-    console.log('  断点记录里的分块数:', st1.done.length, '/', CHUNKS);
-    if (st1.done.length !== 3) throw new Error('断点记录数量不对（可能是并发 worker 已取走但没写盘）');
+    const done1 = st1.doneOffsets || st1.done || []; // 落盘字段叫 doneOffsets，探针以前读 done 必挂
+    console.log('  断点记录里的分块数:', done1.length, '/', CHUNKS);
+    if (done1.length !== 3) throw new Error('断点记录数量不对（可能是并发 worker 已取走但没写盘）');
 
     // 第二轮：只允许取剩下的 3 个分块，如果续传生效就正好够
     const c2 = makeClient(3);
     const r = await downloadFileResumable(c2, manifest, target, { onLog: (m) => logs.push(m) });
-    console.log('✔ 第二轮完成，重新拉取的分块数:', c2.fetched.length, '（应为', CHUNKS - st1.done.length, '）');
-    if (c2.fetched.length !== CHUNKS - st1.done.length) throw new Error('续传没有跳过已完成分块');
+    console.log('✔ 第二轮完成，重新拉取的分块数:', c2.fetched.length, '（应为', CHUNKS - done1.length, '）');
+    if (c2.fetched.length !== CHUNKS - done1.length) throw new Error('续传没有跳过已完成分块');
 
     // 校验结果字节是否一致
     const got = fs.readFileSync(target);
