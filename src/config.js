@@ -264,37 +264,11 @@ if (!env('WE_MPKG_DOWNLOAD_DIR')) {
 /** 下载任务结束后是否保留原始缓存（调试用 WE_MPKG_KEEP_DOWNLOAD=1） */
 config.KEEP_DOWNLOAD = env('WE_MPKG_KEEP_DOWNLOAD') === '1';
 
-/** 不想让播放缓存目录带 .nomedia（某些机器/文件管理器会当成隐藏目录）就设 WE_MPKG_NO_NOMEDIA=1 */
-config.NO_NOMEDIA = env('WE_MPKG_NO_NOMEDIA') === '1';
-
 /** 确保运行期目录存在 */
 function ensureDirs() {
   for (const d of [config.CACHE_DIR, config.DOWNLOAD_DIR, config.OUTPUT_DIR, config.LOG_DIR]) {
     try { fs.mkdirSync(d, { recursive: true }); } catch { /* ignore */ }
   }
-  // 2.5.25 曾在缓存/下载/输出三个根目录写 .nomedia，结果整个输出目录在文件管理器/系统
-  // 选择器里都看不见（用户反馈「读取不了目录」）。改法：只在播放缓存这一层屏蔽媒体库，
-  // 根目录的旧标记清掉——只删 0 字节的 .nomedia，别动用户自己放的文件。
-  for (const d of [config.CACHE_DIR, config.DOWNLOAD_DIR, config.OUTPUT_DIR]) {
-    try {
-      const marker = path.join(d, '.nomedia');
-      const st = fs.statSync(marker);
-      if (st.size === 0) fs.unlinkSync(marker);
-    } catch { /* 不存在/没有权限 → 跳过 */ }
-  }
-  // 播放缓存是裸视频文件，被媒体库扫到就会跑进相册：只在这个子目录里屏蔽扫描。
-  // 安卓上 .nomedia 作用范围仅限「系统媒体库扫描」，App 自己按路径读写完全不受影响；
-  // 个别机器/文件管理器会因此把目录当隐藏处理，所以留一个总开关 WE_MPKG_NO_NOMEDIA=1 彻底不写。
-  try {
-    const playRoot = path.join(config.OUTPUT_DIR, 'play');
-    fs.mkdirSync(playRoot, { recursive: true });
-    const marker = path.join(playRoot, '.nomedia');
-    if (config.NO_NOMEDIA) {
-      if (fs.existsSync(marker)) fs.unlinkSync(marker);
-    } else if (!fs.existsSync(marker)) {
-      fs.writeFileSync(marker, '');
-    }
-  } catch { /* 没有写权限就算了，不影响播放 */ }
 }
 
 /** 生成一个本次运行专用的临时目录 */

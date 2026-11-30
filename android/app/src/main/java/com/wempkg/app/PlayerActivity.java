@@ -89,9 +89,6 @@ public class PlayerActivity extends Activity {
     private GestureDetector gestures;
 
     private String audioUrl;
-    /** 当前视频地址，出错重试时要用 */
-    private String mediaUrl;
-    private int mediaRetries;
     private boolean audioFallbackStarted;
     private boolean audioDisabled;
     private int audioPollTries;
@@ -212,37 +209,11 @@ public class PlayerActivity extends Activity {
             @Override
             public void onPlayerError(PlaybackException error) {
                 if (handleAudioDecodeFailure(error)) return;
-                if (error != null) {
-                    android.util.Log.w("wempkg", "player error code=" + error.errorCode
-                            + " uri=" + mediaUrl + " cause=" + error.getCause());
-                }
-                // 地址暂时打不开（本地服务刚起、缓存文件还在补齐）时先自己重试一次，别直接判死
-                boolean ioish = error != null && (error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
-                        || error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
-                        || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                        || error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS);
-                if (ioish && mediaRetries < 2) {
-                    mediaRetries++;
-                    handler.postDelayed(() -> {
-                        try {
-                            player.setMediaItem(MediaItem.fromUri(normalizeMediaUri(mediaUrl)));
-                            player.prepare();
-                            player.setPlayWhenReady(true);
-                        } catch (Throwable ignore) { /* 重试失败就走下面的提示 */ }
-                    }, 900L);
-                    return;
-                }
-                String msg = error == null ? "播放失败" : String.valueOf(error.getMessage());
-                // Media3 对「地址打不开」统一报 Source error，用户看不出是网络、缓存还是路径问题
-                if (msg.contains("Source error") || msg.contains("Unrecognized")) {
-                    msg = "读取失败（缓存或网络不通，也可能是这个格式手机解不了）。可退出重进或换个网络再试";
-                }
+                String msg = error == null ? "播放失败" : error.getMessage();
                 Toast.makeText(PlayerActivity.this, "播放失败：" + msg, Toast.LENGTH_LONG).show();
             }
         });
-        mediaUrl = url;
-        mediaRetries = 0;
-        player.setMediaItem(MediaItem.fromUri(normalizeMediaUri(url)));
+        player.setMediaItem(MediaItem.fromUri(url.trim()));
         player.setPlayWhenReady(true);
         if (startAt > 0) player.seekTo(startAt * 1000L);
         player.prepare();
@@ -250,25 +221,8 @@ public class PlayerActivity extends Activity {
         applyGestures();
     }
 
-    /**
-     * 播放地址归一化。两个来源：网页给的是 http://127.0.0.1:…/api/play/video?id=…；
-     * 本地文件可能是裸路径（/storage/emulated/0/…/video.mp4）或 sdcard/… 。
-     * 裸路径直接交给 Media3 会被当成相对地址，报 "Source error"（看起来像"读不了这个文件夹"）。
-     */
-    private Uri normalizeMediaUri(String raw) {
-        String s = raw == null ? "" : raw.trim();
-        if (s.isEmpty()) return Uri.parse(s);
-        String lower = s.toLowerCase(java.util.Locale.ROOT);
-        if (lower.startsWith("http://") || lower.startsWith("https://")
-                || lower.startsWith("content://") || lower.startsWith("file:")) {
-            return Uri.parse(s);
-        }
-        if (s.startsWith("/")) return Uri.parse("file://" + s);
-        if (lower.startsWith("storage/") || lower.startsWith("sdcard/")) return Uri.parse("file:///" + s);
-        return Uri.parse(s);
-    }
-
-    // ---------------- 手势（经典播放器那一套） ----------------    // 单击：唤出 / 隐藏控件（PlayerView 官方控件自带这个行为，这里不抢事件）；
+    // ---------------- 手势（经典播放器那一套） ----------------
+    // 单击：唤出 / 隐藏控件（PlayerView 官方控件自带这个行为，这里不抢事件）；
     // 双击左/右半屏：后退 / 快进 10 秒；
     // 上下滑动：左半屏调亮度、右半屏调音量，上滑变大、下滑变小；
     // 长按：3× 倍速，松手恢复。
@@ -958,7 +912,7 @@ public class PlayerActivity extends Activity {
         try {
             long pos = player.getCurrentPosition();
             audioPlayer = new ExoPlayer.Builder(this).build();
-            audioPlayer.setMediaItem(MediaItem.fromUri(normalizeMediaUri(audioUrl)));
+            audioPlayer.setMediaItem(MediaItem.fromUri(audioUrl));
             audioPlayer.setPlayWhenReady(player.getPlayWhenReady());
             audioPlayer.seekTo(pos);
             audioPlayer.prepare();
