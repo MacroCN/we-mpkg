@@ -1,0 +1,23 @@
+we-mpkg 2.5.29（versionCode 112）
+
+修：2.5.24 起「原生播放页 播放失败：Source error」——只动 4 行转发，其余保持 2.5.24
+
+根因（已实测对照）
+- 2.5.23 的 GET /api/play/video?id=… 返回 401 needLogin，请求正常走到 Steam 登录校验 → 能播。
+- 2.5.24 同一接口返回 403「下载中心令牌无效（请通过主界面或主服务访问）」→ ExoPlayer 收到 403，
+  只能报 Source error。
+- 原因：2.5.24 给下载中心加了 X-We-Hub-Token 网关（M1），主服务里走 dlhub.hubJson() 的请求都带上了口令，
+  但自己用 http.request 转发的那 4 处漏了 header：
+  src/server.js 的 /api/play/video（视频取流）、/api/play/audio（音轨）、/api/events（SSE 任务流）、
+  /api/file/<jobId>（成品下载）。
+
+本版改动（最小）
+- src/dlhub.js 新增并导出 hubHeaders(extra)：有共享口令就补 X-We-Hub-Token。
+- 上述 4 处转发改用 dlhub.hubHeaders()。其它一切保持 2.5.24（没有 .nomedia、没有路径归一化、
+  没有播放自动重试、没有改版本号以外的行为）。
+
+验证
+- 本地起服务实测：修前 403 令牌无效 → 修后 video/audio 都变成 401 needLogin（与 2.5.23 一致），
+  /api/events 返回 200 text/event-stream，/api/file/<jobId> 的非法 id 仍按 400 先被拦。
+- 测试：155 通过 / 0 失败 / 1 跳过，其中新增一条「主服务转发到下载中心时都带共享口令」，
+  四处逐一断言，缺一处就会亮红。

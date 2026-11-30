@@ -574,7 +574,7 @@ const server = http.createServer(async (req, res) => {
       try { id = guard.assertItemId(u.searchParams.get('id')); } catch (e) { return json(res, 400, { error: e.message }); }
       try {
         const h = await hub();
-        const headers = {};
+        const headers = dlhub.hubHeaders();
         for (const k of ['range', 'if-range', 'accept', 'user-agent']) {
           if (req.headers[k]) headers[k] = req.headers[k];
         }
@@ -609,7 +609,7 @@ const server = http.createServer(async (req, res) => {
       try { id = guard.assertItemId(u.searchParams.get('id')); } catch (e) { return json(res, 400, { error: e.message }); }
       try {
         const h = await hub();
-        const headers = {};
+        const headers = dlhub.hubHeaders();
         for (const k of ['range', 'accept', 'user-agent']) {
           if (req.headers[k]) headers[k] = req.headers[k];
         }
@@ -659,7 +659,7 @@ const server = http.createServer(async (req, res) => {
         host: '127.0.0.1',
         port: h.port,
         path: '/api/hub/events',
-        headers: { Accept: 'text/event-stream', Host: `127.0.0.1:${h.port}` },
+        headers: dlhub.hubHeaders({ Accept: 'text/event-stream', Host: `127.0.0.1:${h.port}` }),
       }, (up) => {
         up.on('data', (c) => {
           if (res.writableEnded) return;
@@ -751,7 +751,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const h = await hub();
         const target = new URL(`/api/hub/file/${encodeURIComponent(jobId)}`, h.url);
-        const proxy = http.get({ host: '127.0.0.1', port: h.port, path: target.pathname, timeout: 5000 }, (up) => {
+        const proxy = http.get({ host: '127.0.0.1', port: h.port, path: target.pathname, timeout: 5000, headers: dlhub.hubHeaders() }, (up) => {
           if (up.statusCode !== 200) {
             up.resume();
             res.writeHead(up.statusCode === 404 ? 404 : 502);
