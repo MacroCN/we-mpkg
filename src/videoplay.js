@@ -264,6 +264,7 @@ async function fetchManifest(client, manifestId, servers, s) {
  * 在 play 根目录放一个 .nomedia，整个缓存树对媒体扫描不可见（安卓/桌面都无害）。
  */
 function markNoMedia(dir) {
+  if (config.NO_NOMEDIA) return;   // 总开关关掉就什么都不写
   try {
     const marker = path.join(dir, '.nomedia');
     if (!fs.existsSync(marker)) fs.writeFileSync(marker, '');

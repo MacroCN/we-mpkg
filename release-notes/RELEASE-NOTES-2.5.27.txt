@@ -1,0 +1,14 @@
+we-mpkg 2.5.27（versionCode 110）
+
+改：.nomedia 不再影响播放器读取
+- 说明一下机制：安卓的 .nomedia 只作用于「系统媒体库/相册扫描」，App 自己按路径读写文件完全不受影响，
+  播放器取流走的是本地 HTTP + 文件路径，不会因为 .nomedia 读不到内容。真正会「看不见目录」的是
+  文件管理器 / 系统选择器（它们把带 .nomedia 的目录当隐藏）。
+- 2.5.26 起标记只写在 <输出目录>/play 这一层，输出目录本身照旧可见。
+- 新增总开关：设环境变量 WE_MPKG_NO_NOMEDIA=1 就完全不写 .nomedia（已在 play 层的也会被删掉），
+  缓存视频会重新出现在相册里——按需取舍。
+- 写标记前都会先判断这个开关，config.ensureDirs 与 videoplay.markNoMedia 两处保持一致。
+
+保留：2.5.26 的播放 IO 错误自动重试 2 次 + logcat 打点（`adb logcat -s wempkg`）。
+
+测试：154 通过 / 0 失败 / 1 跳过（新增：开关存在性、markNoMedia 早退断言）
