@@ -210,7 +210,7 @@ public final class NodeRunner {
             }
             if (target.exists() && !target.delete()) throw new IOException("无法覆盖旧的凭据文件");
             if (!tmp.renameTo(target)) throw new IOException("凭据改名失败");
-        } catch (java.security.GeneralSecurityException e) {
+        } catch (java.security.GeneralSecurityException | org.json.JSONException e) {
             throw new IOException("凭据加密失败: " + e.getMessage());
         }
     }
