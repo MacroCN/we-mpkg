@@ -1,0 +1,24 @@
+we-mpkg 2.5.31 发布说明
+=======================
+
+2.5.30 装到真机上后原生播放页报「播放失败：Source error」，先修这个。
+
+一、回退明文流量收紧（2.5.30 引入）
+- 2.5.30 为修 M2，把 AndroidManifest 的 usesCleartextTraffic 改成 false，并挂上 network_security_config
+  只放行 127.0.0.1 / localhost / ::1。结果播放取流（Media3 → 本机 http）在真机上报 Source error。
+- 本版把这两处原样退回（usesCleartextTraffic=true，删掉 network_security_config.xml），
+  与 2.5.29（用户实测可播）保持一致。
+- 说明：M2 的「凭据加密落盘」保留不变；「只允许回环明文」这一条先撤，需要单独在真机上验证再上，
+  不能跟着一口气发出去。
+
+二、播放报错信息变详细
+- 原生播放页的错误提示不再只有一句「Source error」，改为带 Media3 的 errorCodeName 与两层 cause，例如：
+  「播放失败：Source error [ERROR_CODE_IO_BAD_HTTP_STATUS] <- HttpDataSourceException: 403 ...」
+- 同时写一条 Log.w("wempkg", "player error: ... url=...")，下次再出问题时能直接判断是取流被拒（4xx）、
+  连不上（timeout/refused）还是解码失败。
+
+三、其它
+- 自检更新：原来断言「必须关明文」的那条改成「必须允许本机明文」，避免同一个坑再被带回来。
+- 版本号 2.5.31，versionCode 114。
+
+如果这版仍报 Source error，请把新的报错原文（带方括号和 <- 的那一串）发我，能直接定位到具体环节。

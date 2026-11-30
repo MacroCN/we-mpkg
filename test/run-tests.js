@@ -3044,7 +3044,7 @@ test('多帧纹理按累计像素算预算（2.5.30 M5）', () => {
   assert.ok(/frames\s*>\s*1[\s\S]{0,120}totalRgbaBytes/.test(src), '多帧判断要挂在 frames > 1 上');
 });
 
-test('安卓凭据加密落盘 + 只对回环放行明文（2.5.30 M2）', () => {
+test('安卓凭据加密落盘（2.5.30 M2）', () => {
   const root = path.join(__dirname, '..');
   const runner = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'java', 'com', 'wempkg', 'app', 'NodeRunner.java'), 'utf8');
   const importFn = runner.slice(runner.indexOf('importToken(Context'));
@@ -3054,11 +3054,11 @@ test('安卓凭据加密落盘 + 只对回环放行明文（2.5.30 M2）', () =>
   assert.ok(!runner.includes('cipher.getAuthTag()'), '安卓 Cipher 没有 getAuthTag()，编译会挂——tag 要从 doFinal 输出尾部切');
   assert.ok(runner.includes('.secret-key'), '密钥文件要与 node 侧 securestore 同名（.cache/.secret-key）');
   assert.ok(runner.includes('__we_mpkg_enc'), '信封格式要与 src/securestore.js 的 aes 分支一致');
+  // 2.5.31 回退：明文流量收紧把本机取流（Media3 → 127.0.0.1）拦了，先放回 true；
+  // 真要收紧得单独验证设备行为，不能顺手带进发版。
   const manifest = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
-  assert.ok(manifest.includes('android:usesCleartextTraffic="false"'), 'manifest 要关掉全局明文流量');
-  assert.ok(manifest.includes('android:networkSecurityConfig'), '要挂 network_security_config');
-  const xml = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'res', 'xml', 'network_security_config.xml'), 'utf8');
-  assert.ok(xml.includes('127.0.0.1') && xml.includes('cleartextTrafficPermitted="true"'), '要给本机 node 服务留口子');
+  assert.ok(manifest.includes('android:usesCleartextTraffic="true"'), '本机 http 取流必须能用，别再关全局明文');
+  assert.ok(!manifest.includes('android:networkSecurityConfig'), '不要在没验证的情况下挂 network security config');
 });
 
 test('文档里的平台与 Node 版本与实际构建一致（2.5.30 M9）', () => {
