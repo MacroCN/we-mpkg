@@ -3051,6 +3051,7 @@ test('安卓凭据加密落盘 + 只对回环放行明文（2.5.30 M2）', () =>
   assert.ok(importFn.includes('writeEncryptedJson'), 'importToken 必须走加密落盘');
   assert.ok(!/FileWriter[\s\S]{0,200}steam-token/.test(importFn), '不能再用 FileWriter 明文写凭据');
   assert.ok(runner.includes('AES/GCM/NoPadding') && runner.includes('GCMParameterSpec'), '要用 AES-256-GCM');
+  assert.ok(!runner.includes('cipher.getAuthTag()'), '安卓 Cipher 没有 getAuthTag()，编译会挂——tag 要从 doFinal 输出尾部切');
   assert.ok(runner.includes('.secret-key'), '密钥文件要与 node 侧 securestore 同名（.cache/.secret-key）');
   assert.ok(runner.includes('__we_mpkg_enc'), '信封格式要与 src/securestore.js 的 aes 分支一致');
   const manifest = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');

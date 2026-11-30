@@ -191,14 +191,18 @@ public final class NodeRunner {
                     new javax.crypto.spec.SecretKeySpec(key, "AES"),
                     new javax.crypto.spec.GCMParameterSpec(128, iv));
             byte[] sealed = cipher.doFinal(plainJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            byte[] tag = cipher.getAuthTag();
+            // 安卓的 Cipher 没有 getAuthTag()：GCM 模式下 doFinal 的输出是「密文 || 16 字节 tag」，自己切出来
+            int tagLen = 16;
+            if (sealed.length < tagLen) throw new IOException("加密输出异常（长度不足）");
+            byte[] data = java.util.Arrays.copyOfRange(sealed, 0, sealed.length - tagLen);
+            byte[] tag = java.util.Arrays.copyOfRange(sealed, sealed.length - tagLen, sealed.length);
             org.json.JSONObject env = new org.json.JSONObject();
             env.put("__we_mpkg_enc", true);
             env.put("v", 1);
             env.put("kind", "aes");
             env.put("iv", android.util.Base64.encodeToString(iv, android.util.Base64.NO_WRAP));
             env.put("tag", android.util.Base64.encodeToString(tag, android.util.Base64.NO_WRAP));
-            env.put("data", android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP));
+            env.put("data", android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP));
             // 先写临时文件再改名：写到一半被杀也不会留下坏凭据
             File tmp = new File(cacheDir, target.getName() + ".part");
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
