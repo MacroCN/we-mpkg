@@ -2908,6 +2908,21 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         'Windows ffmpeg 必须固定版本并校验 SHA-256');
       assert.ok(relSrc.includes('466E2530240822541ECC8289ED33126F74DF41E567214CA9CE3ED8D40E459E38'),
         '预编译原生库下载必须校验 SHA-256');
+      // 2.5.25：播放取流也是打到下载中心，必须带口令，否则 ExoPlayer 直接报 Source error
+      assert.ok(/play\/video[\s\S]{0,120}hubHeaders/.test(srvSrc3)
+        && /play\/audio[\s\S]{0,120}hubHeaders/.test(srvSrc3)
+        && srvSrc3.includes("path: '/api/hub/events'") && srvSrc3.includes('hubHeaders({ Accept'),
+        '主服务转发到下载中心的每一处都要带 X-We-Hub-Token（播放/SSE/文件下载）');
+      const vpSrcNoMedia = fs.readFileSync(path.join(__dirname, '..', 'src', 'videoplay.js'), 'utf8');
+      assert.ok(vpSrcNoMedia.includes('markNoMedia') && vpSrcNoMedia.includes("'.nomedia'"),
+        '播放缓存要放 .nomedia，别让视频文件跑进相册');
+      const cfgSrc2 = fs.readFileSync(path.join(__dirname, '..', 'src', 'config.js'), 'utf8');
+      assert.ok(/ensureDirs[\s\S]{0,400}\.nomedia/.test(cfgSrc2),
+        '缓存/下载/输出目录也要有 .nomedia');
+      const actJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
+        'com', 'wempkg', 'app', 'PlayerActivity.java'), 'utf8');
+      assert.ok(actJava.includes('normalizeMediaUri') && actJava.includes('file://'),
+        '裸路径要补 file://，否则 Media3 当成相对地址报 Source error');
       // Low：批处理用退出码判断登录；续传探针读对字段
       const batSrc = fs.readFileSync(path.join(__dirname, '..', 'get-token.bat'), 'utf8');
       assert.ok(/steamjs status[\s\S]{0,220}if errorlevel 1 goto :login/.test(batSrc),

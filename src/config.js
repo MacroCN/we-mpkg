@@ -266,8 +266,16 @@ config.KEEP_DOWNLOAD = env('WE_MPKG_KEEP_DOWNLOAD') === '1';
 
 /** 确保运行期目录存在 */
 function ensureDirs() {
+  const noMedia = [config.CACHE_DIR, config.DOWNLOAD_DIR, config.OUTPUT_DIR];
   for (const d of [config.CACHE_DIR, config.DOWNLOAD_DIR, config.OUTPUT_DIR, config.LOG_DIR]) {
     try { fs.mkdirSync(d, { recursive: true }); } catch { /* ignore */ }
+  }
+  // 这些目录里放的是缓存视频/图片，落在公开存储时会被相册扫出来：写 .nomedia 让媒体库跳过
+  for (const d of noMedia) {
+    try {
+      const marker = path.join(d, '.nomedia');
+      if (fs.existsSync(d) && !fs.existsSync(marker)) fs.writeFileSync(marker, '');
+    } catch { /* 没有写权限就算了 */ }
   }
 }
 
