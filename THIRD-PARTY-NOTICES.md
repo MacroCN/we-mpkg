@@ -33,3 +33,8 @@
 ## 再分发要求
 
 若你分发本项目的副本或衍生作品，除保留本项目的 MIT 声明外，还需一并保留本文件与 `licenses/` 目录——这是上述 MIT 项目许可的强制要求（版权声明与许可声明须包含在所有副本或实质性部分中）。
+
+随附二进制另有更强义务：
+
+- **Windows 绿色版内的 FFmpeg（GPL v3）**：分发时须附带 `licenses/GPL-3.0.txt`，并向接收方提供对应源码（可指向 <https://github.com/FFmpeg/FFmpeg> 与构建脚本）或书面要约。不想要 GPL 组件，删掉 `tools/ffmpeg/` 即可，程序会退回系统 PATH / `WEM_FFMPEG`。
+- **APK 内的 FFmpeg（LGPL v2.1+）**：须附带 `licenses/LGPL-2.1.txt`，并保证接收方可以替换该库（本项目以动态库 `libffmpeg.so` 形式链接，满足该条件）；源码同上。

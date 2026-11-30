@@ -50,7 +50,11 @@ Write-Host '==> 复制程序本体'
 Copy-Tree (Join-Path $root 'bin')    (Join-Path $dst 'bin')
 Copy-Tree (Join-Path $root 'src')    (Join-Path $dst 'src')
 Copy-Tree (Join-Path $root 'public') (Join-Path $dst 'public')
-Copy-Tree (Join-Path $root 'node_modules') (Join-Path $dst 'node_modules') @('.cache') @('*.md', '*.map', '*.ts', '*.txt')
+# node_modules 里的大文件都靠 prune 脚本收：这里不再按 *.md / *.txt 粗暴排除，
+# 否则 LICENSE.md / LICENSE.txt / NOTICE 会被一起删掉（违反第三方许可义务）
+Copy-Tree (Join-Path $root 'node_modules') (Join-Path $dst 'node_modules') @('.cache') @('*.map', '*.ts')
+$prune = Join-Path $root 'tools\prune-node-modules.js'
+if (Test-Path $prune) { & $NodeExe $prune (Join-Path $dst 'node_modules') | Out-Null }
 Copy-Item (Join-Path $root 'package.json') $dst
 if (Test-Path (Join-Path $root 'README.md')) { Copy-Item (Join-Path $root 'README.md') (Join-Path $dst 'README.md') }
 if (Test-Path (Join-Path $root 'LICENSE')) { Copy-Item (Join-Path $root 'LICENSE') (Join-Path $dst 'LICENSE') }

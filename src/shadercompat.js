@@ -864,14 +864,74 @@ function rewriteComboArithmetic(source) {
     count++;
     return `${head}float(${name})${tail}`;
   });
-  text = text.replace(INT_ONLY_PAREN, (m, off, whole) => {
-    if (/\./.test(m)) return m; // 含小数就不是纯整数表达式
-    // 幂等：已经写成 float(...) 的不再包一层（否则重复改写会得到 floatfloat(...)）
-    if (whole.slice(Math.max(0, off - 5), off).endsWith('float')) return m;
+  const mask = maskNonCode(text);
+  const re = new RegExp(INT_ONLY_PAREN.source, 'g');
+  const hits = [];
+  let m;
+  while ((m = re.exec(mask)) !== null) {
+    if (!m[0].length) { re.lastIndex++; continue; }
+    if (/\./.test(m[0])) continue; // 含小数就不是纯整数表达式
+    if (intOnlyContext(mask, m.index, m[0].length)) continue;
+    hits.push({ start: m.index, len: m[0].length });
+  }
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const h = hits[i];
+    text = text.slice(0, h.start) + 'float' + text.slice(h.start, h.start + h.len) + text.slice(h.start + h.len);
     count++;
-    return `float${m}`;
-  });
+  }
   return { text, count };
+}
+
+/**
+ * 这段括号表达式是不是「必须保持整型」的语境。
+ * 全局无脑包 float() 会把这几类写坏（GLSL ES 不做隐式转换，直接编译失败）：
+ *   float arr[(2+3)];        → 数组维度必须整型常量
+ *   for (int i=0;i<(N-1);i++) → int/float 比较非法
+ *   int k = (A+B);           → float 赋给 int 非法
+ * 所以只在明确的浮点运算里改写，其余一律原样保留（宁可少修，不可改坏）。
+ */
+function intOnlyContext(mask, start, len) {
+  const lineStart = mask.lastIndexOf('\n', start) + 1;
+  // 预处理行（#define / #if）整行不动：宏是值，不知道会被谁拿去当整数用
+  if (mask.slice(lineStart, start).trim().startsWith('#')) return true;
+  // 语句/行起点：括号外的语句头能看出这是不是整型声明
+  const stmtStart = Math.max(
+    mask.lastIndexOf(';', start - 1),
+    mask.lastIndexOf('{', start - 1),
+    mask.lastIndexOf('}', start - 1),
+    lineStart - 1,
+  ) + 1;
+  const segStart = Math.max(stmtStart, lineStart);
+  const head = mask.slice(segStart, start).replace(/^(?:const|highp|mediump|lowp)\s+/g, '');
+  if (/^(?:int|uint|ivec[234])\b/.test(head)) return true; // int k = (A+B)
+  if (/^return\b/.test(head)) return true; // int 函数里的 return，猜不准就别动
+  // 数组维度/下标：方括号还没闭合
+  let bracket = 0;
+  for (let i = segStart; i < start; i++) {
+    const c = mask[i];
+    if (c === '[') bracket++;
+    else if (c === ']') bracket--;
+  }
+  if (bracket > 0) return true;
+  // for 头（含 while 的条件）：括号没闭合的循环条件里一定有 int 变量
+  const forIdx = Math.max(mask.lastIndexOf('for', start), mask.lastIndexOf('while', start));
+  if (forIdx >= segStart) {
+    let depth = 0;
+    for (let i = forIdx; i < start; i++) {
+      const c = mask[i];
+      if (c === '(') depth++;
+      else if (c === ')') depth--;
+    }
+    if (depth > 0) return true;
+  }
+  // 比较运算的操作数：<(N-1) 这类
+  const before = mask.slice(0, start).replace(/\s+$/, '');
+  // 幂等：已经写成 float(...) 的不能再包一层，否则重跑一次就变成 floatfloat(...)
+  if (/(?:^|[^\w])float$/.test(before)) return true;
+  if (/(<=|>=|==|!=|<|>)$/.test(before)) return true;
+  const after = mask.slice(start + len).replace(/^\s+/, '');
+  if (/^(<=|>=|==|!=|<|>)/.test(after)) return true;
+  return false;
 }
 
 /**

@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 const { URL } = require('url');
 const { spawn } = require('child_process');
 
@@ -25,6 +26,16 @@ try { PKG_VERSION = require('../package.json').version || PKG_VERSION; } catch {
 
 const DEFAULT_PORT = parseInt(String(process.env.WE_MPKG_DLHUB_PORT || '').trim() || '3091', 10);
 const MAX_CONCURRENT = 3;
+
+/**
+ * 下载中心与主服务之间的共享口令。
+ * 独立进程模式下由主服务生成并通过环境变量传下来；主服务所有转发都带
+ * `X-We-Hub-Token`，浏览器打开下载中心页面时则发一张进程级会话 Cookie，
+ * 这样"盲发一条 POST 就能操控本机队列"的路子被堵住（跨站请求另有同源检查）。
+ */
+let hubToken = String(process.env.WE_MPKG_HUB_TOKEN || '');
+const HUB_COOKIE = 'we_hub_sess';
+let hubCookieSecret = '';
 
 // ---------------- 文件位置 ----------------
 
@@ -675,7 +686,10 @@ function sendFile(res, file) {
  * 给 hub 配一个 HTTP 服务。
  * @param {{hub:object, port?:number, host?:string, onShutdown?:Function}} opts
  */
-function createServer({ hub, port = DEFAULT_PORT, host = '127.0.0.1', onShutdown } = {}) {
+function createServer({ hub, port = DEFAULT_PORT, host = '127.0.0.1', onShutdown, token } = {}) {
+  if (!hubCookieSecret) hubCookieSecret = crypto.randomBytes(24).toString('hex');
+  const requireToken = !!(token || hubToken);
+  const activeToken = token || hubToken;
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://localhost');
     const pn = u.pathname;
@@ -687,6 +701,18 @@ function createServer({ hub, port = DEFAULT_PORT, host = '127.0.0.1', onShutdown
       if (!guard.jsonBodyOk(req)) return json(res, 415, { error: '写请求必须使用 application/json' });
       if (pn.startsWith('/api/') && !sameOriginRequest(req)) {
         return json(res, 403, { error: '拒绝跨站请求' });
+      }
+      if (pn.startsWith('/api/') && pn !== '/api/hub/ping' && requireToken) {
+        const viaHeader = activeToken && String(req.headers['x-we-hub-token'] || '') === activeToken;
+        const viaCookie = String(req.headers.cookie || '').includes(`${HUB_COOKIE}=${hubCookieSecret}`);
+        if (!viaHeader && !viaCookie) {
+          return json(res, 403, { error: '下载中心令牌无效（请通过主界面或主服务访问）' });
+        }
+      }
+      // 打开页面时发一张进程级 Cookie：页面自己调用 /api/hub/* 才能过上面这关
+      if (!pn.startsWith('/api/')) {
+        res.setHeader('Set-Cookie',
+          `${HUB_COOKIE}=${hubCookieSecret}; HttpOnly; SameSite=Strict; Path=/`);
       }
       if (pn === '/api/hub/ping') {
         return json(res, 200, { ok: true, pid: process.pid, version: PKG_VERSION, maxConcurrent: hub.maxConcurrent, ...hub.stats() });
@@ -875,7 +901,10 @@ function hubUrl(port) {
 /** 问一次 hub 是否活着（同步 HTTP，3 秒超时） */
 function pingHub(port, timeoutMs = 3000) {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port: portOf(port), path: '/api/hub/ping', timeout: timeoutMs }, (res) => {
+    const req = http.get({
+      host: '127.0.0.1', port: portOf(port), path: '/api/hub/ping', timeout: timeoutMs,
+      headers: hubToken ? { 'X-We-Hub-Token': hubToken } : {},
+    }, (res) => {
       let body = '';
       res.on('data', (c) => { body += c; });
       res.on('end', () => {
@@ -896,7 +925,9 @@ function hubJson(port, method, pathname, body, timeoutMs = 30000) {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const req = http.request({
       host: '127.0.0.1', port: portOf(port), path: pathname, method,
-      headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {},
+      headers: payload
+        ? { 'Content-Type': 'application/json', 'Content-Length': payload.length, ...(hubToken ? { 'X-We-Hub-Token': hubToken } : {}) }
+        : (hubToken ? { 'X-We-Hub-Token': hubToken } : {}),
       timeout: timeoutMs,
     }, (res) => {
       let text = '';
@@ -930,9 +961,12 @@ async function ensureHub({ port = DEFAULT_PORT, embedded = false, logger = () =>
   const alive = await pingHub(p);
   if (alive) return { port: p, url: hubUrl(p), embedded: !!alive.embedded };
 
+  // 主服务与下载中心之间的共享口令：嵌入式直接用本进程生成的，独立进程用环境变量传下去
+  if (!hubToken) hubToken = crypto.randomBytes(24).toString('hex');
+
   if (embedded || process.platform === 'android') {
     const hub = createHub({ logger });
-    createServer({ hub, port: p, onShutdown: () => process.exit(0) });
+    createServer({ hub, port: p, onShutdown: () => process.exit(0), token: hubToken });
     logger(`下载中心已在应用进程内启动: ${hubUrl(p)}`);
     return { port: p, url: hubUrl(p), embedded: true };
   }
@@ -942,7 +976,7 @@ async function ensureHub({ port = DEFAULT_PORT, embedded = false, logger = () =>
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-    env: Object.assign({}, process.env, { WE_MPKG_DLHUB_EMBEDDED: '0' }),
+    env: Object.assign({}, process.env, { WE_MPKG_DLHUB_EMBEDDED: '0', WE_MPKG_HUB_TOKEN: hubToken }),
   });
   child.unref();
   logger(`已拉起下载中心进程 pid=${child.pid}，端口 ${p}`);

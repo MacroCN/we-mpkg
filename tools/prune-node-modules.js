@@ -29,9 +29,16 @@ const DROP_FILE = [
   /\.map$/i,
   /\.d\.ts$/i,
   /\.tsbuildinfo$/i,
-  /^(changelog|history|authors|contributing|notice)(\.|$)/i,
+  /^(changelog|history|authors|contributing)(\.|$)/i,
   /^\.(eslintrc|prettierrc|editorconfig|travis|appveyor|npmignore|gitignore|gitattributes)/i,
 ];
+
+/**
+ * 许可/声明文件一律保留：Apache-2.0 等许可要求随分发保留 NOTICE，
+ * MIT/BSD 要求保留版权声明，删掉就是把第三方许可义务也一起删了。
+ * （以前这里会删 NOTICE*，与 THIRD-PARTY-NOTICES.md 的承诺冲突）
+ */
+const KEEP_LICENSE = /^(licen[cs]e|notice|copying|unlicense|third[-_ ]?party)/i;
 
 // lodash 只留运行时唯一入口
 const LODASH_KEEP = new Set(['lodash.js', 'package.json', 'LICENSE']);
@@ -67,6 +74,10 @@ function walk(dir, ctx) {
       continue;
     }
     if (ent.name === '.bin') continue;
+    if (KEEP_LICENSE.test(ent.name)) {
+      try { ctx.count++; ctx.bytes += fs.statSync(abs).size; } catch { /* ignore */ }
+      continue;
+    }
     if (DROP_FILE.some((re) => re.test(ent.name))) {
       ctx.drop(abs, 'file');
       continue;

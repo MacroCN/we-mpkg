@@ -1,0 +1,42 @@
+we-mpkg 2.5.24
+==============
+
+本轮按第三方代码审核报告逐条修补（安全性 / 正确性 / 合规）。
+
+一、着色器改写（场景壁纸白块）
+- 「整数括号包 float()」不再无脑全局替换：数组维度、for/while 条件、int/uint 声明右值、
+  比较运算两侧、预处理宏行一律跳过，只在明确的浮点运算里改写。
+  以前会把 float arr[(2+3)]、for (int i=0;i<(N-1);i++) 改成非法 GLSL，手机端整层编译失败。
+- 改写保持幂等（重跑不会出现 floatfloat）。
+
+二、续转（--resume）
+- 源快照未变且上次解包已完成时，直接复用 project/ 目录，不再重新解包覆盖已转好的纹理。
+  以前所谓续转会从头再跑一遍；现在中断后重跑真的从断点继续。
+- 源快照变化时会连解包标记一起清掉，避免陈旧资源混进来。
+
+三、许可合规
+- 新增 licenses/GPL-3.0.txt、licenses/LGPL-2.1.txt（随 zip 与 APK 分发）。
+- README 不再宣称「全部代码与产物统一适用 MIT」：明确项目代码 MIT，内置 FFmpeg 按
+  GPL v3（Windows 绿色版）/ LGPL v2.1+（APK）分发，并说明源码获取方式。
+- node_modules 裁剪保留 LICENSE / NOTICE / COPYING；绿色版打包不再按 *.md / *.txt 一刀切。
+
+四、供应链
+- CI 的 Windows FFmpeg 改为固定版本包（BtbN 不可变 autobuild tag），下载后校验 SHA-256。
+- 安卓预编译原生库下载同样校验 SHA-256。
+
+五、访问控制
+- 下载中心 /api/ 增加共享口令：独立进程模式由主服务下发，主服务转发的请求带
+  X-We-Hub-Token，浏览器打开下载中心页面则发进程级 HttpOnly 会话 Cookie。
+  盲发一条本机 POST 不再能操控下载队列（跨站请求仍由同源检查拦）。
+- 放在反向代理后面时可设 WE_MPKG_TRUST_PROXY=1，改为按 X-Forwarded-For 判断来源，
+  不再因为「反代来自 127.0.0.1」而整体跳过令牌校验。
+- 远程模式的 token 不再长期留在 URL：用 ?token= 打开后立即 302 到不带 token 的地址，
+  Cookie 有效期由一年缩短到 7 天（每次访问自动续期）。
+
+六、路径与细节
+- 网页壁纸临时静态服务的路径校验按分隔符比较，/proj2 不再被 /proj 放行。
+- /api/reveal 先解真实路径（realpath）再比对白名单，输出目录里的符号链接不能指到外面。
+- get-token.bat 用 errorlevel 1 判断登录态（steamjs status 现在未登录会回 1）。
+- tools/test-resume.js 读 doneOffsets（落盘字段名），探针不再必挂。
+
+升级方式：覆盖安装即可，数据与缓存保留。
