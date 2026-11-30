@@ -259,10 +259,22 @@ async function fetchManifest(client, manifestId, servers, s) {
   throw new Error(`取内容 manifest 失败（账号是否拥有 Wallpaper Engine 431960？）: ${lastErr ? lastErr.message : '无可用节点'}`);
 }
 
+/**
+ * 播放缓存是裸视频文件，放在公开输出目录下会被相册/媒体库扫出来：
+ * 在 play 根目录放一个 .nomedia，整个缓存树对媒体扫描不可见（安卓/桌面都无害）。
+ */
+function markNoMedia(dir) {
+  try {
+    const marker = path.join(dir, '.nomedia');
+    if (!fs.existsSync(marker)) fs.writeFileSync(marker, '');
+  } catch { /* 没有写权限就放弃，不影响播放 */ }
+}
+
 /** 用 manifest 里的文件信息初始化会话 */
 async function setupFromFile(s, file, manifestId, servers, client) {
   const dir = playDir(s.id);
   fs.mkdirSync(dir, { recursive: true });
+  markNoMedia(path.dirname(dir));
   const rel = String(file.filename || '').replace(/\\/g, '/');
   const chunks = normalizeChunks(file);
   if (!chunks.length) throw new Error('manifest 里这个视频没有可下载的分块');
@@ -324,6 +336,7 @@ async function prepare(s) {
   const dir = playDir(s.id);
   adoptLegacy(s, dir);
   fs.mkdirSync(dir, { recursive: true });
+  markNoMedia(path.dirname(dir));
   const meta = readMeta(dir);
   if (meta) {
     await hydrateFromMeta(s, meta);

@@ -919,6 +919,11 @@ function pingHub(port, timeoutMs = 3000) {
   });
 }
 
+/** 主服务转发到下载中心的请求头：必须带上共享口令，否则 hub 会 403 */
+function hubHeaders(extra) {
+  return Object.assign(hubToken ? { 'X-We-Hub-Token': hubToken } : {}, extra || {});
+}
+
 /** 转发一个 JSON 请求到 hub，返回 {status, body} */
 function hubJson(port, method, pathname, body, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
@@ -998,6 +1003,6 @@ async function ensureHub({ port = DEFAULT_PORT, embedded = false, logger = () =>
 
 module.exports = {
   DEFAULT_PORT, MAX_CONCURRENT,
-  createHub, createServer, ensureHub, pingHub, hubJson, hubUrl,
+  createHub, createServer, ensureHub, pingHub, hubJson, hubHeaders, hubUrl,
   stateFile, infoFile,
 };
