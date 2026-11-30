@@ -266,17 +266,26 @@ config.KEEP_DOWNLOAD = env('WE_MPKG_KEEP_DOWNLOAD') === '1';
 
 /** 确保运行期目录存在 */
 function ensureDirs() {
-  const noMedia = [config.CACHE_DIR, config.DOWNLOAD_DIR, config.OUTPUT_DIR];
   for (const d of [config.CACHE_DIR, config.DOWNLOAD_DIR, config.OUTPUT_DIR, config.LOG_DIR]) {
     try { fs.mkdirSync(d, { recursive: true }); } catch { /* ignore */ }
   }
-  // 这些目录里放的是缓存视频/图片，落在公开存储时会被相册扫出来：写 .nomedia 让媒体库跳过
-  for (const d of noMedia) {
+  // 2.5.25 曾在缓存/下载/输出三个根目录写 .nomedia，结果整个输出目录在文件管理器/系统
+  // 选择器里都看不见（用户反馈「读取不了目录」）。改法：只在播放缓存这一层屏蔽媒体库，
+  // 根目录的旧标记清掉——只删 0 字节的 .nomedia，别动用户自己放的文件。
+  for (const d of [config.CACHE_DIR, config.DOWNLOAD_DIR, config.OUTPUT_DIR]) {
     try {
       const marker = path.join(d, '.nomedia');
-      if (fs.existsSync(d) && !fs.existsSync(marker)) fs.writeFileSync(marker, '');
-    } catch { /* 没有写权限就算了 */ }
+      const st = fs.statSync(marker);
+      if (st.size === 0) fs.unlinkSync(marker);
+    } catch { /* 不存在/没有权限 → 跳过 */ }
   }
+  // 播放缓存是裸视频文件，被媒体库扫到就会跑进相册：只在这个子目录里屏蔽扫描
+  try {
+    const playRoot = path.join(config.OUTPUT_DIR, 'play');
+    fs.mkdirSync(playRoot, { recursive: true });
+    const marker = path.join(playRoot, '.nomedia');
+    if (!fs.existsSync(marker)) fs.writeFileSync(marker, '');
+  } catch { /* 没有写权限就算了，不影响播放 */ }
 }
 
 /** 生成一个本次运行专用的临时目录 */
