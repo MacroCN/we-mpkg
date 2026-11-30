@@ -3080,6 +3080,16 @@ test('文档里的平台与 Node 版本与实际构建一致（2.5.30 M9）', ()
   }
 });
 
+test('小窗被关掉后自动停止播放（2.5.32）', () => {
+  const root = path.join(__dirname, '..');
+  const act = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'java', 'com', 'wempkg', 'app', 'PlayerActivity.java'), 'utf8');
+  assert.ok(act.includes('pipEntered'), '要记录「进过小窗」，否则分不清 onStop 是小窗被关还是普通退到后台');
+  assert.ok(/protected void onStop\(\)[\s\S]{0,360}pipCloseCheck/.test(act), 'onStop 里要挂小窗关闭检查');
+  assert.ok(/private void stopPlayback\(\)[\s\S]{0,420}player\.stop\(\)/.test(act), '要真的停播（pause + stop），只 pause 会留音频/解码');
+  assert.ok(/onResume\(\)[\s\S]{0,220}removeCallbacks\(pipCloseCheck\)/.test(act), '小窗放回全屏时必须撤掉这个检查，否则会误停');
+  assert.ok(/audioPlayer[\s\S]{0,80}audioPlayer\.stop\(\)/.test(act), 'ffmpeg 音频兜底播放器也要一起停');
+});
+
 test('主服务转发到下载中心时都带共享口令（2.5.29 播放回归）', () => {
   const srv = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
   const hub = fs.readFileSync(path.join(__dirname, '..', 'src', 'dlhub.js'), 'utf8');
