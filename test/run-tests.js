@@ -2801,6 +2801,13 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
         && wempkgBin.indexOf("process.on('unhandledRejection'") >= 0
         && wempkgBin.indexOf("process.on('uncaughtException'") < wempkgBin.indexOf("require('../src/config')"),
         'node 侧未捕获异常要兜住（libnode 在 App 进程里，抛一次就等于整个 App 闪退）');
+      // 筛选条件拉取失败（断网/Steam 连不上）不能只留一行红字：
+      // 必须能自动重试、联网后补拉、下拉刷新也带上，否则用户只能重启页面
+      assert.ok(appSrc.includes('function scheduleFiltersRetry') && appSrc.includes("addEventListener('online'")
+        && appSrc.includes('filtersRetryTimer')
+        && /const jobs = \[load\(\)\];[\s\S]{0,200}loadFilters\(\{ showLoading: true \}\)/.test(appSrc)
+        && appSrc.includes('id="filterRetry"'),
+        '筛选加载失败要能恢复：自动重试 + online 补拉 + 下拉刷新一起刷');
 
       // 2.5.11：弹层尺寸用内联样式锁死；半死连接自愈；连不上 Steam 不无限转圈
       assert.ok(appSrc.includes("overlay.style.cssText = 'position:fixed") && appSrc.includes('z-index:9999')

@@ -9,6 +9,7 @@ const I18N = {
     searchBtn: '搜索',
     sortTrend: '热门趋势', sortRecent: '最新发布', sortUpdated: '最近更新', sortTop: '订阅最多',
     filters: '筛选', clearFilters: '清空', prev: '上一页', next: '下一页',
+    filtersLoading: '正在加载筛选条件…', filtersOffline: '筛选条件没拉到（网络不通或 Steam 连不上），联网后会自动重试', retry: '重试',
     downloadPack: '下载并打包为 MPKG', steamPage: 'Steam 页面', saveMpkg: '保存 .mpkg', importWe: '导入壁纸引擎',
     rawDownload: '下载原始资源',
     rawDownloadTip: '不打包 mpkg：video / 场景 / 网页都直接导出原始资源并压成 zip（场景先解包 scene.pkg，网页附带触屏适配与 PWA），原始音频原样保留',
@@ -91,6 +92,7 @@ const I18N = {
     searchBtn: 'Search',
     sortTrend: 'Trending', sortRecent: 'Most recent', sortUpdated: 'Recently updated', sortTop: 'Most subscribed',
     filters: 'Filters', clearFilters: 'Clear', prev: 'Prev', next: 'Next',
+    filtersLoading: 'Loading filters…', filtersOffline: 'Filters could not be loaded (no network or Steam unreachable). Retrying automatically once you are back online.', retry: 'Retry',
     downloadPack: 'Download & pack MPKG', steamPage: 'Steam page', saveMpkg: 'Save .mpkg', importWe: 'Import to Wallpaper Engine',
     rawDownload: 'Download raw assets',
     rawDownloadTip: 'No mpkg: video / scene / web items are exported as a zip of the original assets (scene.pkg is unpacked first; web gets touch support + PWA); original audio is kept',
@@ -267,6 +269,7 @@ const state = {
   // 所以选中态必须按分组保存，不能再把所有标签塞进同一个集合。
   sel: {},                  // { 组名: Set<标签英文名> }
   filterGroups: [],
+  filtersLoading: false,   // 正在拉筛选，避免并发重复请求
   openGroups: null,        // Set：记得每组展开状态，重渲染不丢
   filtersOpen: true,       // 手机默认收起筛选区，先把列表露出来
   total: 0,
@@ -446,15 +449,61 @@ function applyFiltersOpen() {
   $('filterToggle').classList.toggle('closed', !state.filtersOpen);
 }
 
-async function loadFilters() {
+/**
+ * 拉筛选分组。
+ * 以前只在启动时拉一次，失败就永久只剩一行红字——网络错误恢复、重新联网、
+ * 下拉刷新都不会再来一次，得手动重启页面。现在改成「失败可恢复」：
+ *   1. 失败后按 2s / 5s / 10s 自动重试（最多三次，避免没网时一直打）；
+ *   2. 浏览器 online 事件（网卡恢复、Wi-Fi 切回）立刻重试；
+ *   3. 下拉刷新时如果筛选还没拉到，顺手一起拉；
+ *   4. 失败提示里给一个「重试」按钮，点一下立刻拉。
+ */
+let filtersRetryTimer = null;
+let filtersRetryCount = 0;
+
+function showFiltersError(msg) {
+  const box = $('filterGroups');
+  if (!box) return;
+  box.innerHTML = `<div class="status err">${esc(msg || tr('filtersOffline'))}<br><button type="button" class="ghost" id="filterRetry">${esc(tr('retry'))}</button></div>`;
+  const btn = $('filterRetry');
+  if (btn) btn.onclick = () => loadFilters({ showLoading: true });
+}
+
+function filtersPlaceholder(text) {
+  const box = $('filterGroups');
+  if (box) box.innerHTML = `<p class="status">${esc(text)}</p>`;
+}
+
+function scheduleFiltersRetry() {
+  if (filtersRetryTimer || (state.filterGroups && state.filterGroups.length)) return;
+  if (filtersRetryCount >= 3) return;
+  const delay = [2000, 5000, 10000][filtersRetryCount] || 10000;
+  filtersRetryCount += 1;
+  filtersRetryTimer = setTimeout(() => {
+    filtersRetryTimer = null;
+    if (!(state.filterGroups && state.filterGroups.length)) loadFilters();
+  }, delay);
+}
+
+async function loadFilters(opts = {}) {
+  if (state.filtersLoading) return;
+  state.filtersLoading = true;
+  if (opts.showLoading) filtersPlaceholder(tr('filtersLoading'));
   try {
-    const data = await api('/api/filters');
+    const data = await api('/api/filters' + (opts.force ? '?force=1' : ''));
     state.filterGroups = data.groups || [];
     // 官方中英对照（启动时抓官方中文页生成）；没有就用内置词表
     state.filterLabels = data.labels || null;
+    filtersRetryCount = 0;
+    if (filtersRetryTimer) { clearTimeout(filtersRetryTimer); filtersRetryTimer = null; }
     renderFilters();
   } catch (e) {
-    $('filterGroups').innerHTML = `<p class="status err">${esc(e.message)}</p>`;
+    // 断网时 fetch 抛的是 "Failed to fetch"，对用户没意义，直接用白话提示
+    const offline = e && (e.name === 'TypeError' || /fetch|network|网络/i.test(String(e.message)));
+    showFiltersError(offline ? tr('filtersOffline') : String(e.message || '').slice(0, 160));
+    scheduleFiltersRetry();
+  } finally {
+    state.filtersLoading = false;
   }
 }
 
@@ -743,7 +792,12 @@ function wirePullToRefresh() {
     busy = true;
     label.textContent = tr('ptrBusy');
     setY(46);
-    try { await load(); } finally { busy = false; setTimeout(() => setY(-OPEN), 600); }
+    try {
+      // 筛选没拉到时顺带一起重拉（以前下拉刷新只刷列表，筛选会一直是空白/报错）
+      const jobs = [load()];
+      if (!(state.filterGroups && state.filterGroups.length)) jobs.push(loadFilters({ showLoading: true }));
+      await Promise.all(jobs);
+    } finally { busy = false; setTimeout(() => setY(-OPEN), 600); }
   });
   window.addEventListener('touchcancel', reset);
 }
@@ -2191,7 +2245,19 @@ async function init() {
   // 安卓向导可能比页面加载更早把目录塞过来（页面还没 init 完），这里补一次
   if (typeof window.__weOnboardDir === 'string' && window.__weOnboardDir) window.WE_SET_OUTPUT(window.__weOnboardDir);
   load();
-  loadFilters();
+  loadFilters({ showLoading: true });
+  // 网络恢复（飞行模式关掉、Wi-Fi/流量切回）时，把没拉到的筛选条件补上；
+  // 列表本身是错的（离线时的报错）也一起重拉一次
+  window.addEventListener('online', () => {
+    if (!(state.filterGroups && state.filterGroups.length)) loadFilters({ showLoading: true, force: true });
+  });
+  // 安卓 WebView 里 online 事件不一定可靠，再从「页面重新可见」时兜一层
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!(state.filterGroups && state.filterGroups.length) && !state.filtersLoading && !filtersRetryTimer) {
+      loadFilters({ showLoading: true, force: true });
+    }
+  });
   // 启动时自动检测更新；有新版本才弹提示，失败静默
   autoCheckUpdate();
   // 下载中心页面上的「重新登录」会带 ?settings=account 跳回主界面，直接落在对应 tab
