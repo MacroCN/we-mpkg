@@ -1,5 +1,7 @@
 # we-mpkg
 
+> **本项目已停止开发。** 最后版本为 2.5.32，后续功能迭代与维护已转移至 Rust 重构版仓库 **[we-mpkg-rs](https://github.com/MacroCN/we-mpkg-rs)**。本仓库仅保留历史源码与历史版本下载，不再接受新的功能或修复提交，请前往新仓库获取最新版本。
+
 把 **Wallpaper Engine（AppID 431960）创意工坊**里的壁纸，打包成 **手机版 `.mpkg`**，可直接在 Wallpaper Engine 安卓客户端里导入使用。
 
 三种交付形态：Windows 命令行、网页界面（默认 `http://localhost:3090`）、安卓 App。内置纯 JS 下载/打包引擎，不依赖 SteamCMD，也不需要单独安装 Node。
