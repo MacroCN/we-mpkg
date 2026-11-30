@@ -124,7 +124,14 @@ public final class NodeRunner {
         return sb.toString();
     }
 
-    /** 把电脑端 `steamjs token` 输出的 Base64 凭据写进项目的 .cache/steam-token.json */
+    /**
+     * 把电脑端 `steamjs token` 输出的 Base64 凭据写进项目的 .cache/steam-token.json。
+     *
+     * 落盘前就地加密，不留明文中间态：格式与桌面端 src/securestore.js 的 aes 分支一致
+     * （{"__we_mpkg_enc":true,"kind":"aes","iv","tag","data"}，AES-256-GCM），
+     * 密钥取 .cache/.secret-key（32 字节，0600；没有就用安全随机数生成）。
+     * 这样 node 侧 readJson 能直接解开，磁盘上任何时候都不存在明文 refreshToken。
+     */
     public static boolean importToken(Context ctx, String base64) throws IOException {
         String json = new String(android.util.Base64.decode(base64.trim(), android.util.Base64.DEFAULT), "UTF-8");
         org.json.JSONObject o;
@@ -139,11 +146,69 @@ public final class NodeRunner {
         File dir = new File(projectDir(ctx), ".cache");
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建 .cache 目录");
         File f = new File(dir, "steam-token.json");
-        try (java.io.FileWriter w = new java.io.FileWriter(f, false)) {
-            w.write(json);
-        }
-        Log.i(TAG, "token imported for " + o.optString("accountName", "?"));
+        writeEncryptedJson(dir, f, json);
+        Log.i(TAG, "token imported (encrypted) for " + o.optString("accountName", "?"));
         return true;
+    }
+
+    /** 读/建 .cache/.secret-key，返回 32 字节 AES 密钥 */
+    private static byte[] localSecretKey(File cacheDir) throws IOException {
+        File keyFile = new File(cacheDir, ".secret-key");
+        if (keyFile.exists()) {
+            byte[] raw = new byte[(int) keyFile.length()];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(keyFile)) {
+                int done = 0;
+                while (done < raw.length) {
+                    int n = in.read(raw, done, raw.length - done);
+                    if (n <= 0) break;
+                    done += n;
+                }
+                if (done != raw.length) throw new IOException("本机密钥文件读取不完整（" + keyFile + "）");
+            }
+            if (raw.length != 32) throw new IOException("本机密钥文件已损坏（" + keyFile + "），请删除后重新导入凭据");
+            return raw;
+        }
+        byte[] key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(keyFile)) {
+            out.write(key);
+        }
+        // minSdk 24 拿不到 java.nio.file.Files，用 Os.chmod 把权限收到 0600（失败不影响加密本身）
+        try {
+            android.system.Os.chmod(keyFile.getAbsolutePath(), 0600);
+        } catch (Throwable ignore) { /* ignore */ }
+        return key;
+    }
+
+    /** AES-256-GCM 封装成 securestore 的 aes 信封，和 node 侧 writeJson 写法一致 */
+    private static void writeEncryptedJson(File cacheDir, File target, String plainJson) throws IOException {
+        try {
+            byte[] key = localSecretKey(cacheDir);
+            byte[] iv = new byte[12];
+            new java.security.SecureRandom().nextBytes(iv);
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,
+                    new javax.crypto.spec.SecretKeySpec(key, "AES"),
+                    new javax.crypto.spec.GCMParameterSpec(128, iv));
+            byte[] sealed = cipher.doFinal(plainJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] tag = cipher.getAuthTag();
+            org.json.JSONObject env = new org.json.JSONObject();
+            env.put("__we_mpkg_enc", true);
+            env.put("v", 1);
+            env.put("kind", "aes");
+            env.put("iv", android.util.Base64.encodeToString(iv, android.util.Base64.NO_WRAP));
+            env.put("tag", android.util.Base64.encodeToString(tag, android.util.Base64.NO_WRAP));
+            env.put("data", android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP));
+            // 先写临时文件再改名：写到一半被杀也不会留下坏凭据
+            File tmp = new File(cacheDir, target.getName() + ".part");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                out.write(env.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            if (target.exists() && !target.delete()) throw new IOException("无法覆盖旧的凭据文件");
+            if (!tmp.renameTo(target)) throw new IOException("凭据改名失败");
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IOException("凭据加密失败: " + e.getMessage());
+        }
     }
 
     /**

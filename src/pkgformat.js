@@ -234,6 +234,74 @@ function packDirToBuffer(dir, magic = MAGIC_MOBILE, opts = {}) {
   return { buffer: buf, entries: entries.map((e) => ({ path: e.path, size: e.data.length })) };
 }
 
+/**
+ * 目录 -> 容器文件，流式写盘。
+ *
+ * 和 packDirToBuffer 的区别：内存峰值不再等于成品两倍——
+ * 只把「表头 + 单条数据」留在内存里，数据按 1MB 分块读、直接写进目标文件。
+ * 写完再 rename，调用方中断也不会留下半截 .mpkg（见 pack.writeMpkg）。
+ */
+function packDirToFile(dir, outFile, magic = MAGIC_MOBILE, opts = {}) {
+  const list = walk(dir, opts);
+  const entries = list.map((abs) => ({
+    path: path.relative(dir, abs).split(path.sep).join('/'),
+    abs,
+    size: fs.statSync(abs).size,
+  }));
+  entries.sort((a, b) => {
+    if (a.path === 'project.json') return -1;
+    if (b.path === 'project.json') return 1;
+    return a.path < b.path ? -1 : (a.path > b.path ? 1 : 0);
+  });
+
+  // 先算表头：offset 只跟前面各条的长度有关，提前累加即可，不需要读内容
+  const headerParts = [writeSizedString(magic)];
+  const countBuf = Buffer.alloc(4);
+  countBuf.writeInt32LE(entries.length, 0);
+  headerParts.push(countBuf);
+  let dataOffset = 0;
+  for (const e of entries) {
+    headerParts.push(writeSizedString(normalizeEntryPath(e.path)));
+    const off = Buffer.alloc(4);
+    off.writeInt32LE(dataOffset, 0);
+    const len = Buffer.alloc(4);
+    len.writeInt32LE(e.size, 0);
+    headerParts.push(off, len);
+    dataOffset += e.size;
+  }
+  const header = Buffer.concat(headerParts);
+
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  const CHUNK = 1048576;
+  const out = fs.openSync(outFile, 'w');
+  try {
+    fs.writeSync(out, header, 0, header.length);
+    const chunk = Buffer.allocUnsafe(CHUNK);
+    for (const e of entries) {
+      const fd = fs.openSync(e.abs, 'r');
+      try {
+        let left = e.size;
+        while (left > 0) {
+          const n = fs.readSync(fd, chunk, 0, Math.min(CHUNK, left), e.size - left);
+          if (!n) throw new Error(`读取 ${e.path} 时文件提前结束（大小在打包过程中变了？）`);
+          fs.writeSync(out, chunk, 0, n);
+          left -= n;
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  } finally {
+    fs.closeSync(out);
+  }
+  return {
+    outFile,
+    size: header.length + dataOffset,
+    entries: entries.map((e) => ({ path: e.path, size: e.size })),
+    magic,
+  };
+}
+
 function walk(dir, opts = {}) {
   const out = [];
   const ents = fs.readdirSync(dir, { withFileTypes: true });
@@ -259,6 +327,7 @@ module.exports = {
   buildPkg,
   extractPkg,
   packDirToBuffer,
+  packDirToFile,
   normalizeEntryPath,
   safeJoin,
 };

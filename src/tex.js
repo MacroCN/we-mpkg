@@ -639,6 +639,13 @@ function inspectTex(buf, opts = {}) {
     const h = img.mips.length ? img.mips[0].height : 0;
     return Math.max(max, w * h);
   }, 0);
+  // 动图/多图层会把每一帧都解成 RGBA：只看单帧会低估几十倍，按累计像素算总预算
+  const totalPixels = tex.images.reduce((sum, img) => {
+    const w = img.mips.length ? img.mips[0].width : 0;
+    const h = img.mips.length ? img.mips[0].height : 0;
+    return sum + w * h;
+  }, 0);
+  const totalRgbaBytes = totalPixels * 4;
   const width = header.imageWidth;
   const height = header.imageHeight;
 
@@ -661,7 +668,17 @@ function inspectTex(buf, opts = {}) {
       pixels: largest, width, height, animated,
     };
   }
-  if (animated) return { route: 'convert-animated', reason: '动图逐帧转 RGBA8（不改尺寸/帧表）', pixels: largest, width, height, animated };
+  // 多帧（动图 / 多图层）按累计像素设总预算：单帧合规、帧数一多照样把手机撑爆
+  const frames = tex.images.length;
+  if (frames > 1 && totalRgbaBytes > maxRgbaBytes) {
+    return {
+      route: 'keep-frames-budget',
+      reason: `${frames} 帧累计约 ${(totalRgbaBytes / 1048576).toFixed(1)}MB（单帧上限 `
+        + `${(maxRgbaBytes / 1048576).toFixed(0)}MB），超过移动端多帧总预算；跳过转换以保留原文件`,
+      pixels: largest, totalPixels, frames, width, height, animated,
+    };
+  }
+  if (animated) return { route: 'convert-animated', reason: `动图 ${frames} 帧逐帧转 RGBA8（累计 ${(totalRgbaBytes / 1048576).toFixed(1)}MB，不改尺寸/帧表）`, pixels: largest, totalPixels, frames, width, height, animated };
   return {
     route: kind === 'passthrough' ? 'convert-image' : (kind === 'dxt' ? 'convert-dxt' : 'convert-raw'),
     reason: kind === 'passthrough' ? '直通编码图 -> RGBA8+LZ4' : (kind === 'dxt' ? 'DXT -> RGBA8+LZ4' : '原始像素 -> RGBA8+LZ4'),
@@ -1050,13 +1067,14 @@ function convertTexDir(dir, opts = {}) {
         const ratio = buf.length ? ((1 - r.bytes.length / buf.length) * 100).toFixed(0) : '0';
         onLog(`  [纹理] ${rel}: ${r.reason} ${r.width}x${r.height} (${(buf.length / 1048576).toFixed(2)} -> ${(r.bytes.length / 1048576).toFixed(2)} MB, ${ratio}%)`);
       } else {
-        if (r.route === 'keep-budget') stats.budget++;
+        if (r.route === 'keep-budget' || r.route === 'keep-frames-budget') stats.budget++;
         else if (r.route.startsWith('keep-video') || r.route.startsWith('video-texture')) stats.video++;
         else if (r.route === 'failed') stats.failed++;
         else stats.kept++;
         // 原样保留的也记一笔，续转时不会反复解析
         if (checkpoint && r.route !== 'failed') checkpoint.record(rel, shaIn, shaIn, r.route);
-        if (r.route === 'keep-budget' || r.route === 'keep-unsupported' || r.route === 'keep-video-unverified'
+        if (r.route === 'keep-budget' || r.route === 'keep-frames-budget' || r.route === 'keep-unsupported'
+          || r.route === 'keep-video-unverified'
           || r.route === 'keep-video-noffmpeg' || r.route === 'keep-video-transcode-failed' || r.route === 'failed') {
           warnings.push(`${rel}: ${r.reason}`);
         }
