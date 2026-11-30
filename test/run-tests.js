@@ -2919,6 +2919,9 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       const cfgSrc2 = fs.readFileSync(path.join(__dirname, '..', 'src', 'config.js'), 'utf8');
       assert.ok(/ensureDirs[\s\S]{0,400}\.nomedia/.test(cfgSrc2),
         '缓存/下载/输出目录也要有 .nomedia');
+      assert.ok(cfgSrc2.includes('WE_MPKG_NO_NOMEDIA') && cfgSrc2.includes('NO_NOMEDIA'),
+        '.nomedia 要能通过 WE_MPKG_NO_NOMEDIA=1 整体关掉');
+      assert.ok(vpSrcNoMedia.includes('if (config.NO_NOMEDIA) return'), '播放缓存写标记前也要认这个开关');
       const actJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java',
         'com', 'wempkg', 'app', 'PlayerActivity.java'), 'utf8');
       assert.ok(actJava.includes('normalizeMediaUri') && actJava.includes('file://'),
