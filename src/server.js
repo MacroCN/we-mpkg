@@ -581,7 +581,7 @@ const server = http.createServer(async (req, res) => {
         const proxy = http.request({
           host: '127.0.0.1', port: h.port,
           path: `/api/hub/play/video?id=${encodeURIComponent(id)}`,
-          method: req.method, headers: dlhub.hubHeaders(headers),
+          method: req.method, headers,
         }, (up) => {
           const out = {};
           for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control']) {
@@ -616,7 +616,7 @@ const server = http.createServer(async (req, res) => {
         const proxy = http.request({
           host: '127.0.0.1', port: h.port,
           path: `/api/hub/play/audio?id=${encodeURIComponent(id)}`,
-          method: req.method, headers: dlhub.hubHeaders(headers),
+          method: req.method, headers,
         }, (up) => {
           const out = {};
           for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control']) {
@@ -659,7 +659,7 @@ const server = http.createServer(async (req, res) => {
         host: '127.0.0.1',
         port: h.port,
         path: '/api/hub/events',
-        headers: dlhub.hubHeaders({ Accept: 'text/event-stream', Host: `127.0.0.1:${h.port}` }),
+        headers: { Accept: 'text/event-stream', Host: `127.0.0.1:${h.port}` },
       }, (up) => {
         up.on('data', (c) => {
           if (res.writableEnded) return;
@@ -751,10 +751,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const h = await hub();
         const target = new URL(`/api/hub/file/${encodeURIComponent(jobId)}`, h.url);
-        const proxy = http.get({
-          host: '127.0.0.1', port: h.port, path: target.pathname, timeout: 5000,
-          headers: dlhub.hubHeaders(),
-        }, (up) => {
+        const proxy = http.get({ host: '127.0.0.1', port: h.port, path: target.pathname, timeout: 5000 }, (up) => {
           if (up.statusCode !== 200) {
             up.resume();
             res.writeHead(up.statusCode === 404 ? 404 : 502);
