@@ -996,8 +996,20 @@ async function ensureHub({ port = DEFAULT_PORT, embedded = false, logger = () =>
   }
 }
 
+/**
+ * 给「直接 http.request 转发到下载中心」的调用拼上共享口令。
+ * 2.5.24 加了口令网关后，主服务里走 hubJson 的请求没问题，但自己动手转发的那几处
+ * （/api/play/video、/api/play/audio、/api/events、/api/file）漏了 header，
+ * 全部被下载中心 403 拒掉，播放器只能报 Source error。
+ */
+function hubHeaders(extra) {
+  const out = Object.assign({}, extra || {});
+  if (hubToken) out['X-We-Hub-Token'] = hubToken;
+  return out;
+}
+
 module.exports = {
   DEFAULT_PORT, MAX_CONCURRENT,
-  createHub, createServer, ensureHub, pingHub, hubJson, hubUrl,
+  createHub, createServer, ensureHub, pingHub, hubJson, hubUrl, hubHeaders,
   stateFile, infoFile,
 };

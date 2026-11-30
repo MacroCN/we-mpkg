@@ -2909,8 +2909,7 @@ test('筛选中英对照：官方中文页按 tag id 对齐生成译名，请求
       assert.ok(relSrc.includes('466E2530240822541ECC8289ED33126F74DF41E567214CA9CE3ED8D40E459E38'),
         '预编译原生库下载必须校验 SHA-256');
       // Low：批处理用退出码判断登录；续传探针读对字段
-      const batSrc = fs.readFileSync(path.join(__dirname, '..', 'get-token.bat'), 'utf8');
-      assert.ok(/steamjs status[\s\S]{0,220}if errorlevel 1 goto :login/.test(batSrc),
+      const batSrc = fs.readFileSync(path.join(__dirname, '..', 'get-token.bat'), 'utf8');      assert.ok(/steamjs status[\s\S]{0,220}if errorlevel 1 goto :login/.test(batSrc),
         'steamjs status 只回 0/1，判断条件不能用 2');
       const probeSrc = fs.readFileSync(path.join(__dirname, '..', 'tools', 'test-resume.js'), 'utf8');
       assert.ok(probeSrc.includes('doneOffsets'),
@@ -3000,8 +2999,23 @@ test('src / tools / public 下的 JS 不能带 UTF-8 BOM（只有 .ps1 需要 BO
   assert.deepStrictEqual(bad, [], `这些 JS 文件带 BOM（Node 能容忍但没必要）：${bad.join(', ')}`);
 });
 
-test('cachegc 的临时目录保留份数容得下 3 并发', () => {
-  const cachegc = require('../src/cachegc');
+test('主服务转发到下载中心时都带共享口令（2.5.29 播放回归）', () => {
+  const srv = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+  const hub = fs.readFileSync(path.join(__dirname, '..', 'src', 'dlhub.js'), 'utf8');
+  assert.ok(/function hubHeaders[\s\S]{0,220}X-We-Hub-Token/.test(hub), 'dlhub 要提供 hubHeaders()');
+  assert.ok(hub.includes('hubJson, hubUrl, hubHeaders'), 'hubHeaders 要能被 server 引到');
+  // 四处自己动手转发的请求：少一处就会 403「下载中心令牌无效」→ ExoPlayer 报 Source error
+  for (const p of ['/api/hub/play/video', '/api/hub/play/audio']) {
+    const i = srv.indexOf(p);
+    assert.ok(i > 0 && srv.slice(i - 260, i).includes('hubHeaders'), `${p} 转发没带口令`);
+  }
+  const sseAt = srv.indexOf("path: '/api/hub/events'");
+  assert.ok(sseAt > 0 && srv.slice(sseAt, sseAt + 160).includes('hubHeaders'), 'SSE 转发没带口令');
+  const fileAt = srv.indexOf("/api/hub/file/");
+  assert.ok(fileAt > 0 && srv.slice(fileAt, fileAt + 220).includes('hubHeaders'), '成品下载转发没带口令');
+});
+
+test('cachegc 的临时目录保留份数容得下 3 并发', () => {  const cachegc = require('../src/cachegc');
   // 下载中心并发 3，每条任务各留一个 pkg-<ts>/webrender 目录；保留份数必须 ≥ 4，
   // 否则第 4 条任务刚建目录就可能被当成残骸回收，出现「边跑边删」。
   assert.ok(cachegc.DEFAULT.tempKeepNewest >= 4, `tempKeepNewest=${cachegc.DEFAULT.tempKeepNewest}，至少要 4`);
