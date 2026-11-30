@@ -231,9 +231,11 @@ public class PlayerActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         String m = e.getMessage();
         sb.append(m == null || m.isEmpty() ? "播放失败" : m);
-        try {
-            if (e.errorCodeName != null) sb.append(" [").append(e.errorCodeName).append(']');
-        } catch (Throwable ignore) { /* 旧版本没有该字段 */ }
+        // 不同 media3 版本字段/方法名不一样，统一用反射读，读不到就算了
+        String codeName = reflectString(e, "errorCodeName", "getErrorCodeName");
+        String code = reflectString(e, "errorCode", "getErrorCode");
+        if (codeName != null) sb.append(" [").append(codeName).append(']');
+        else if (code != null) sb.append(" [").append(code).append(']');
         Throwable c = e.getCause();
         int depth = 0;
         while (c != null && depth < 2) {
@@ -243,6 +245,20 @@ public class PlayerActivity extends Activity {
             depth++;
         }
         return sb.toString();
+    }
+
+    /** 反射取字段或同名 getter，取不到返回 null */
+    private static String reflectString(Object obj, String field, String getter) {
+        try {
+            java.lang.reflect.Field f = obj.getClass().getField(field);
+            Object v = f.get(obj);
+            if (v != null) return String.valueOf(v);
+        } catch (Throwable ignore) { /* 没有该字段 */ }
+        try {
+            Object v = obj.getClass().getMethod(getter).invoke(obj);
+            if (v != null) return String.valueOf(v);
+        } catch (Throwable ignore) { /* 没有该方法 */ }
+        return null;
     }
 
     // ---------------- 手势（经典播放器那一套） ----------------
