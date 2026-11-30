@@ -72,6 +72,11 @@ public class PlayerActivity extends Activity {
     private static final long LONG_PRESS_SPEED = 3L;        // 长按 3×
     private static final int AUDIO_POLL_INTERVAL_MS = 2500;
     private static final int AUDIO_POLL_MAX_TIMES = 16;     // 约 40 秒还没抽好就放弃（只留画面）
+    /** 小窗被关掉后等这么久再确认（给「放回全屏」留出 onResume 的时间窗） */
+    private static final long PIP_CLOSE_GRACE_MS = 450;
+
+    /** 进过小窗；关小窗后要靠它判断「这次 onStop 是小窗被关，不是普通退到后台」 */
+    private boolean pipEntered;
 
     private ExoPlayer player;
     private PlayerView view;
@@ -811,6 +816,7 @@ public class PlayerActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean inPip, Configuration config) {
         super.onPictureInPictureModeChanged(inPip, config);
+        if (inPip) pipEntered = true;
         if (view != null) view.setUseController(!inPip);   // 画中画里不要控件，只留画面
         barShown = !inPip;
         if (topBar != null) {
@@ -818,6 +824,48 @@ public class PlayerActivity extends Activity {
             topBar.setAlpha(inPip ? 0f : 1f);
             topBar.setVisibility(inPip ? View.GONE : View.VISIBLE);
         }
+    }
+
+    /**
+     * 小窗被用户关掉时，很多 ROM 只把 Activity 走到 onStop，不会立刻 onDestroy，
+     * 结果就是画面没了但声音/解码还在后台跑。
+     * 做法：进过小窗又走到 onStop，就先挂一个短延时检查——
+     * 真的被关掉（没再回到 onResume）就停播并收尾；只是从小窗放回全屏的话，
+     * onResume 会把这个检查撤掉，不影响正常放大。
+     */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!pipEntered || isFinishing()) return;
+        uiHandler.removeCallbacks(pipCloseCheck);
+        uiHandler.postDelayed(pipCloseCheck, PIP_CLOSE_GRACE_MS);
+    }
+
+    private final Runnable pipCloseCheck = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (isInPictureInPictureMode()) return;   // 还在小窗里，交给用户自己关
+            stopPlayback();
+            finish();
+        }
+    };
+
+    /** 同时停掉主播放器与 ffmpeg 音频兜底播放器 */
+    private void stopPlayback() {
+        try {
+            if (player != null) {
+                player.setPlayWhenReady(false);
+                player.pause();
+                player.stop();
+            }
+        } catch (Throwable ignore) { /* ignore */ }
+        try {
+            if (audioPlayer != null) {
+                audioPlayer.setPlayWhenReady(false);
+                audioPlayer.pause();
+                audioPlayer.stop();
+            }
+        } catch (Throwable ignore) { /* ignore */ }
     }
 
     /**
@@ -851,6 +899,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        uiHandler.removeCallbacks(pipCloseCheck);   // 又回到前台：刚刚是小窗放回全屏，不是关掉
         startInsetPolling();
         applyStatusBarInsetFromWindow();
     }
