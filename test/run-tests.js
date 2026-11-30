@@ -2999,6 +2999,86 @@ test('src / tools / public 下的 JS 不能带 UTF-8 BOM（只有 .ps1 需要 BO
   assert.deepStrictEqual(bad, [], `这些 JS 文件带 BOM（Node 能容忍但没必要）：${bad.join(', ')}`);
 });
 
+test('packDirToFile 与 packDirToBuffer 字节完全一致（2.5.30 流式打包）', () => {
+  const dir = tmp('pdir-stream');
+  fs.writeFileSync(path.join(dir, 'project.json'), '{"type":"scene"}');
+  fs.mkdirSync(path.join(dir, 'textures'));
+  // 故意超过 1MB 分块边界，覆盖跨块拷贝与 offset 累加
+  fs.writeFileSync(path.join(dir, 'textures', 'big.bin'), Buffer.alloc(1048576 + 12345, 0x5A));
+  fs.writeFileSync(path.join(dir, 'z.txt'), 'z');
+  const buf = pkgformat.packDirToBuffer(dir, pkgformat.MAGIC_MOBILE);
+  const out = path.join(tmp('pout'), 'a.mpkg');
+  const res = pkgformat.packDirToFile(dir, out, pkgformat.MAGIC_MOBILE);
+  assert.strictEqual(res.size, buf.buffer.length, '流式写的总长要等于内存版');
+  assert.deepStrictEqual(
+    res.entries.map((e) => e.path),
+    buf.entries.map((e) => e.path),
+    '条目顺序要与内存版一致（project.json 在最前）');
+  assert.ok(fs.readFileSync(out).equals(buf.buffer), '流式产出的字节要逐字节相同，否则解包会错位');
+});
+
+test('writeMpkg 原子写：先落 .part 再改名，失败不留半截（2.5.30 M4）', () => {
+  const dir = tmp('pdir-atomic');
+  fs.writeFileSync(path.join(dir, 'project.json'), '{"type":"video"}');
+  const outDir = tmp('pout-atomic');
+  const out = path.join(outDir, 'x.mpkg');
+  const built = packer.writeMpkg(dir, out, { magic: pkgformat.MAGIC_MOBILE });
+  assert.ok(fs.existsSync(out), '目标文件要出现');
+  assert.ok(!fs.existsSync(out + '.part'), '改名成功后不能残留 .part');
+  assert.strictEqual(fs.statSync(out).size, built.size);
+  const parsed = pkgformat.parsePkg(fs.readFileSync(out));
+  assert.ok(parsed.entries.some((e) => e.path === 'project.json'), '产物要能被重新解析');
+  // 中途失败：目标目录不可写（用一个已存在的同名目录占位）时，不能留下可被误读的半截文件
+  const badOut = path.join(outDir, 'y.mpkg');
+  fs.mkdirSync(badOut);
+  assert.throws(() => packer.writeMpkg(dir, badOut, { magic: pkgformat.MAGIC_MOBILE }));
+  assert.ok(!fs.existsSync(badOut + '.part'), '失败要清掉 .part');
+});
+
+test('多帧纹理按累计像素算预算（2.5.30 M5）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'tex.js'), 'utf8');
+  assert.ok(src.includes('totalRgbaBytes'), 'inspectTex 要累计所有帧的 RGBA 体积');
+  assert.ok(/totalRgbaBytes\s*>\s*maxRgbaBytes/.test(src), '累计超预算要能触发跳过');
+  assert.ok(src.includes("route: 'keep-frames-budget'") || src.includes("'keep-frames-budget'"), '需要有独立的 keep-frames-budget 路由');
+  // 不能只按单帧判断：旧的 largest*4 检查之外必须还有 frames>1 的分支
+  assert.ok(/frames\s*>\s*1[\s\S]{0,120}totalRgbaBytes/.test(src), '多帧判断要挂在 frames > 1 上');
+});
+
+test('安卓凭据加密落盘 + 只对回环放行明文（2.5.30 M2）', () => {
+  const root = path.join(__dirname, '..');
+  const runner = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'java', 'com', 'wempkg', 'app', 'NodeRunner.java'), 'utf8');
+  const importFn = runner.slice(runner.indexOf('importToken(Context'));
+  assert.ok(importFn.includes('writeEncryptedJson'), 'importToken 必须走加密落盘');
+  assert.ok(!/FileWriter[\s\S]{0,200}steam-token/.test(importFn), '不能再用 FileWriter 明文写凭据');
+  assert.ok(runner.includes('AES/GCM/NoPadding') && runner.includes('GCMParameterSpec'), '要用 AES-256-GCM');
+  assert.ok(runner.includes('.secret-key'), '密钥文件要与 node 侧 securestore 同名（.cache/.secret-key）');
+  assert.ok(runner.includes('__we_mpkg_enc'), '信封格式要与 src/securestore.js 的 aes 分支一致');
+  const manifest = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+  assert.ok(manifest.includes('android:usesCleartextTraffic="false"'), 'manifest 要关掉全局明文流量');
+  assert.ok(manifest.includes('android:networkSecurityConfig'), '要挂 network_security_config');
+  const xml = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'res', 'xml', 'network_security_config.xml'), 'utf8');
+  assert.ok(xml.includes('127.0.0.1') && xml.includes('cleartextTrafficPermitted="true"'), '要给本机 node 服务留口子');
+});
+
+test('文档里的平台与 Node 版本与实际构建一致（2.5.30 M9）', () => {
+  const root = path.join(__dirname, '..');
+  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  const gradle = fs.readFileSync(path.join(root, 'android', 'app', 'build.gradle'), 'utf8');
+  const sdk = gradle.match(/compileSdk\s+([0-9]+)/)[1];
+  assert.strictEqual(sdk, '36', 'compileSdk 变了就要同步改 README');
+  assert.ok(readme.includes('Android 16'), 'targetSdk 36 是 Android 16，别写成 17');
+  assert.ok(!readme.includes('Android 17'), 'README 不能再出现 Android 17');
+  const ci = fs.readFileSync(path.join(root, '.github', 'workflows', 'release.yml'), 'utf8');
+  const ciNode = ci.match(/node-version:\s*'([0-9]+)'/)[1];
+  assert.ok(readme.includes(`Node ${ciNode}`), `README 自带运行时版本要与 CI 的 Node ${ciNode} 一致`);
+  assert.ok(!readme.includes('Node 22 运行时'), 'README 不能再写 Node 22');
+  // M8：合规段落要真存在，且别把「批量镜像」写成可用卖点
+  assert.ok(readme.includes('合规与免责'), 'README 要有独立的合规与免责章节');
+  for (const k of ['个人、单账号', '批量镜像', '二次分发', '成人分级', '与 Valve']) {
+    assert.ok(readme.includes(k), `免责章节缺关键词：${k}`);
+  }
+});
+
 test('主服务转发到下载中心时都带共享口令（2.5.29 播放回归）', () => {
   const srv = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
   const hub = fs.readFileSync(path.join(__dirname, '..', 'src', 'dlhub.js'), 'utf8');

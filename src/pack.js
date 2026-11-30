@@ -733,13 +733,24 @@ function stripAudio(projectDir, opts = {}) {
 
 /**
  * 目录 -> mpkg 文件
+ *
+ * 两点要求：
+ * - 不想把整包读进内存（大包会等于成品两倍，安卓上直接 OOM），所以走 pkgformat.packDirToFile 流式写。
+ * - 写盘必须原子：先写同目录的 .part，成功后再 rename 覆盖目标。
+ *   中途断电/被杀只留一个 .part，不会出现「能看见但打不开」的半截 mpkg。
  */
 function writeMpkg(projectDir, outFile, opts = {}) {
   const magic = opts.magic || pkgformat.MAGIC_MOBILE;
-  const res = pkgformat.packDirToBuffer(projectDir, magic);
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
-  fs.writeFileSync(outFile, res.buffer);
-  return { outFile, size: res.buffer.length, entries: res.entries, magic };
+  const part = `${outFile}.part`;
+  try {
+    const res = pkgformat.packDirToFile(projectDir, part, magic);
+    fs.renameSync(part, outFile);
+    return { outFile, size: res.size, entries: res.entries, magic };
+  } catch (e) {
+    try { fs.rmSync(part, { force: true }); } catch { /* ignore */ }
+    throw e;
+  }
 }
 
 /**

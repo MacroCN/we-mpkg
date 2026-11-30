@@ -1,0 +1,44 @@
+we-mpkg 2.5.30 发布说明
+=======================
+
+这一版把 2.5.24 审核报告里剩下的 5 项 Medium 全部补掉。播放链路的修复（2.5.29）保持不变，未回退任何功能。
+
+一、M2 安卓端凭据不再明文落盘
+- 导入电脑端凭据时改为就地加密，磁盘上任何时刻都不存在明文 refreshToken。
+- 算法与桌面端一致：AES-256-GCM，信封格式 {"__we_mpkg_enc":true,"v":1,"kind":"aes","iv","tag","data"}，
+  密钥放 .cache/.secret-key（32 字节安全随机生成，权限 0600），node 侧 readJson 可直接解开。
+- 写入同样是「先写 .part 再改名」，中途被杀不会留下坏凭据。
+- 说明：安卓端 node 与 Java 是同进程 JNI，没法用只对某一侧可见的 Android Keystore 包装密钥，
+  所以采用「两侧共享同一把文件密钥」的折中；这已消除明文中间态，但不能防住拿到设备文件系统的攻击者，
+  如需更强模型请配合系统级加密或应用锁。
+
+二、M2 明文流量收紧
+- AndroidManifest 的 usesCleartextTraffic 改为 false，新增 res/xml/network_security_config.xml：
+  仅 127.0.0.1 / localhost / ::1 允许明文，其它 http:// 一律拒绝。
+- 应用只跟本机 node 服务通信，网页与播放器链路不受影响。
+
+三、M4 打包改流式 + 原子写
+- pkgformat 新增 packDirToFile()：表头照旧先算好，数据按 1MB 分块 read/write 直接写盘，
+  内存峰值不再等于成品两倍（大包在安卓上会直接 OOM）。
+- pack.writeMpkg() 改为写 <目标>.part 成功后 rename 覆盖，中断只留 .part，不再出现半截 mpkg。
+- 与内存版产出的字节完全一致（新增测试逐字节比对，含跨 1MB 边界的文件）。
+
+四、M5 多帧纹理按累计像素算预算
+- inspectTex 新增 totalPixels / totalRgbaBytes，累计所有 mipmap（含动画帧）。
+- 单帧超预算之外，多帧累计超过 maxRgbaBytes 也走新增的 keep-frames-budget 路由：跳过转换、保留原文件，
+  并在统计与告警里单列，不再出现「400 帧动画被整体展开成几百 MB」。
+- 已有 --force 的行为不变。
+
+五、M8 合规与免责文案
+- README 新增独立「合规与免责」章节：仅限个人单账号使用、不批量镜像/不建内容库、不二次分发与商用、
+  成人分级内容由用户自行设置并自负合规责任、与 Valve / Wallpaper Engine 官方无关、按现状提供。
+- 「内容范围」一行改为如实表述：只等同你账号自身可见范围，工具不绕过 Steam 侧可见性限制。
+- 网页底部加一行「仅限个人使用 · 非官方工具」，悬浮提示展开完整口径。
+
+六、M9 文档版本纠正
+- 平台改为 Android 16（compileSdk/targetSdk 36，minSdk 24 = Android 7.0），不再写 Android 17。
+- 绿色版自带运行时改为 Node 24（与 CI release.yml 一致），源码运行要求仍是 Node 18+（engines 未变）。
+
+其它
+- 新增 5 条自检断言（流式打包字节一致、原子写、多帧预算、凭据加密与明文策略、文档版本一致）。
+- 版本号 2.5.30，versionCode 113。
